@@ -4,47 +4,40 @@ base_url: https://www.facebook.com
 search_url_template: "https://www.facebook.com/marketplace/{region}/search?query={query}"
 default_currency: null
 notes: >
-  Facebook Marketplace requires a logged-in session and renders results with
-  generated, frequently changing class names. Card selectors therefore target
-  stable item links, and field selectors prefer semantic hooks and text
-  patterns. Facebook also lazy-loads results, so pagination uses scrolling.
-  When extraction breaks, save a page's HTML and run `webscraper parse` against
-  it to iterate on the selector chains below. `search_url_template` expects
-  {region} to be the Marketplace location slug (e.g. toronto, nyc).
+  Facebook Marketplace pages can be fetched over HTTP without browser
+  automation, though some sessions/regions receive a login wall or CAPTCHA.
+  If that happens, log in with your normal browser and import its cookies via
+  `webscraper cookies import facebook <cookies.txt>`. Card selectors target
+  stable item links; the first page normally returns around 12-24 results and
+  does not expose a server-side next page to plain HTTP clients, so pagination
+  is `none`. `search_url_template` expects {region} to be the Marketplace
+  location slug (e.g. toronto, nyc).
 
-wait:
-  card_timeout_ms: 20000
-  settle_ms: 1200
-  poll_ms: 250
+http:
+  impersonate: chrome
+  timeout_s: 30
 
 throttle:
-  min_delay_s: 2.0
-  max_delay_s: 4.0
+  min_delay_s: 2.5
+  max_delay_s: 5.0
   navigation_retries: 2
 
 blockers:
   - url_contains: "/login"
-    message: "Facebook redirected to a login page. Run `webscraper login facebook` first."
+    message: "Facebook redirected to a login page. Import browser cookies with `webscraper cookies import facebook <file>`."
   - selector: 'iframe[src*="captcha"], div#captcha, div[class*="captcha"]'
-    message: "Facebook presented a CAPTCHA challenge. Slow down, or run headed (--headed) and solve it manually."
+    message: "Facebook presented a CAPTCHA challenge. Slow down or change your connection (--proxy)."
   - selector: 'div[role="dialog"] input[name="email"]'
-    message: "A Facebook login dialog is blocking the page. Run `webscraper login facebook` first."
+    message: "A Facebook login dialog is blocking the page. Import browser cookies with `webscraper cookies import facebook <file>`."
 
 session:
-  requires_login: true
+  requires_login: false
   login_url: https://www.facebook.com/login
   state_file: sessions/{site}.json
 
 pagination:
-  strategy: scroll
+  strategy: none
   max_pages: 1
-  scroll:
-    max_scrolls: 15
-    pause_ms: 1800
-    scroll_fraction: 0.85
-    stale_rounds: 3
-    load_more_selectors:
-      - 'div[role="button"]:has-text("See more")'
 
 url_rules:
   strip_query: true
@@ -57,13 +50,13 @@ extract:
     exclude_selectors:
       - 'div[aria-label="Sponsored"]'
     no_results_selectors:
-      - 'span:has-text("No listings found")'
+      - 'span:-soup-contains("No listings found")'
     fields:
       title:
         selectors:
-          - 'span[dir="auto"]:not(:-soup-contains("$")):not(:-soup-contains("€")):not(:-soup-contains("£"))'
+          - 'span[aria-hidden="true"] span[dir="auto"]'
           - 'span[style*="line-clamp"]'
-          - 'span:-soup-contains("$") + span'
+          - 'span[dir="auto"]:not(:-soup-contains("$")):not(:-soup-contains("€")):not(:-soup-contains("£"))'
       price:
         selectors:
           - 'span:-soup-contains("$")'
@@ -74,11 +67,11 @@ extract:
         filter_regex: '(?:[$€£₹¥]|C\$|CA\$|A\$|Free|free|Gratis)'
       location:
         selectors:
-          - 'span:not([dir="auto"]):-soup-contains(",")'
-          - 'span:-soup-contains(", ON")'
-          - 'span:-soup-contains(", CA")'
-          - 'span:-soup-contains(", NY")'
-        reject_regex: '(?:[$€£₹¥]|^Free$|^Gratis$)'
+          - ':scope > div > div:last-child > div:last-child span[dir="auto"]'
+          - 'span[class*="x193iq5w"]:-soup-contains(",")'
+        reject_regex: '(?:[$€£₹¥]|C\$|CA\$|A\$)\s*\d'
+        regex: '([^,]+,\s*[^,]+)$'
+        group: 1
       url:
         selectors:
           - '@self::attr(href)'

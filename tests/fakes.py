@@ -1,148 +1,110 @@
-"""Browser/page test doubles for exercising the scraping engine offline."""
+"""HTTP fetcher test doubles for exercising the scraping engine offline."""
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from typing import Any, Callable, Iterator, Optional
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional
 
-from bs4 import Tag
+from webscraper.http_client import HttpResponse
 
-from webscraper.selector import make_soup
+Responder = Callable[[str, Optional[str], Optional[str]], Any]
 
 
-class FakeElement:
+@dataclass
+class FetchCall:
+    url: str
+    referer: Optional[str] = None
+    warmup_url: Optional[str] = None
+
+
+def make_response(
+    html: str = "",
+    *,
+    url: str = "",
+    status_code: int = 200,
+    headers: Optional[Mapping[str, str]] = None,
+) -> HttpResponse:
+    return HttpResponse(
+        url=url,
+        status_code=status_code,
+        text=html,
+        headers=dict(headers or {}),
+    )
+
+
+class FakeFetcher:
+    """Fake ``HttpClient`` compatible object.
+
+    ``pages`` maps a URL to one of:
+
+    * an HTML string -> 200 response
+    * an :class:`HttpResponse`
+    * a list of either (consumed in order, for retry tests)
+    * an ``Exception`` instance (raised)
+    * a callable taking the URL (returns any of the above)
+
+    ``responder(url, referer, warmup_url)`` can instead compute a response.
+    """
+
     def __init__(
         self,
-        html: str,
-        attrs: Optional[dict[str, str]] = None,
+        pages: Optional[Mapping[str, Any]] = None,
         *,
-        visible: bool = True,
-        disabled: bool = False,
-        on_click: Optional[Callable[[], None]] = None,
+        default: Any = None,
+        responder: Optional[Responder] = None,
     ) -> None:
-        self.html = html
-        self.attrs = attrs or {}
-        self.visible = visible
-        self.disabled = disabled
-        self.on_click = on_click
+        self.pages = dict(pages or {})
+        self.default = default
+        self.responder = responder
+        self.calls: list[FetchCall] = []
+        self.saved_paths: list[Path] = []
+        self.closed = False
 
+    def _resolve(
+        self, url: str, referer: Optional[str], warmup_url: Optional[str]
+    ) -> Any:
+        if self.responder is not None:
+            return self.responder(url, referer, warmup_url)
+        if url in self.pages:
+            spec = self.pages[url]
+        elif self.default is not None:
+            spec = self.default
+        else:
+            raise AssertionError(f"FakeFetcher received an unexpected URL: {url}")
+        if isinstance(spec, list):
+            if not spec:
+                raise AssertionError(f"FakeFetcher response list exhausted for {url}")
+            spec = spec.pop(0)
+        if callable(spec):
+            spec = spec(url)
+        return spec
 
-class FakeLocator:
-    def __init__(self, elements: list[FakeElement], page: "FakePage") -> None:
-        self.elements = list(elements)
-        self.page = page
-
-    @property
-    def first(self) -> "FakeLocator":
-        return FakeLocator(self.elements[:1], self.page)
-
-    def nth(self, index: int) -> "FakeLocator":
-        return FakeLocator(self.elements[index : index + 1], self.page)
-
-    def count(self) -> int:
-        return len(self.elements)
-
-    def is_visible(self) -> bool:
-        return bool(self.elements) and self.elements[0].visible
-
-    def get_attribute(self, name: str) -> Optional[str]:
-        if not self.elements:
-            return None
-        return self.elements[0].attrs.get(name)
-
-    def evaluate(self, script: str, arg: Any = None) -> Any:
-        if not self.elements:
-            return None
-        element = self.elements[0]
-        if "outerHTML" in script:
-            return element.html
-        if "closest" in script or "aria-disabled" in script:
-            return element.disabled
-        return None
-
-    def evaluate_all(self, script: str) -> list[str]:
-        if "outerHTML" in script:
-            return [element.html for element in self.elements]
-        return []
-
-    def click(self, timeout: Optional[int] = None) -> None:
-        if not self.elements:
-            raise RuntimeError("FakeLocator has no elements to click.")
-        handler = self.elements[0].on_click
-        if handler is None:
-            raise RuntimeError("No click handler registered for this fake element.")
-        handler()
-
-
-class FakePage:
-    def __init__(
+    def fetch(
         self,
-        html_for: Callable[[str], str],
+        url: str,
         *,
-        click_handlers: Optional[dict[str, Callable[[], None]]] = None,
-        on_scroll: Optional[Callable[["FakePage"], None]] = None,
-        url: str = "about:blank",
-    ) -> None:
-        self.html_for = html_for
-        self.click_handlers = click_handlers or {}
-        self.on_scroll = on_scroll
-        self.url = url
-        self.html = ""
-        self.goto_calls: list[str] = []
-        self.wait_calls: list[int] = []
-        self.evaluate_calls: list[tuple[str, Any]] = []
-        self.scroll_calls = 0
+        referer: Optional[str] = None,
+        warmup_url: Optional[str] = None,
+    ) -> HttpResponse:
+        self.calls.append(FetchCall(url=url, referer=referer, warmup_url=warmup_url))
+        spec = self._resolve(url, referer, warmup_url)
+        if isinstance(spec, BaseException):
+            raise spec
+        if isinstance(spec, HttpResponse):
+            if not spec.url:
+                return replace(spec, url=url)
+            return spec
+        if spec is None:
+            raise AssertionError(f"FakeFetcher got None for {url}")
+        return HttpResponse(url=url, status_code=200, text=str(spec), headers={})
 
-    def goto(self, url: str, **kwargs: Any) -> None:
-        self.goto_calls.append(url)
-        self.url = url
-        self.html = self.html_for(url)
+    def save_cookies(self, path: Any) -> Path:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text('{"saved_at": "", "cookies": []}\n', encoding="utf-8")
+        self.saved_paths.append(target)
+        return target
 
-    def wait_for_timeout(self, ms: int) -> None:
-        self.wait_calls.append(ms)
-
-    def evaluate(self, script: str, arg: Any = None) -> Any:
-        self.evaluate_calls.append((script, arg))
-        if "scrollBy" in script:
-            self.scroll_calls += 1
-            if self.on_scroll is not None:
-                self.on_scroll(self)
-        return None
-
-    def locator(self, selector: str) -> FakeLocator:
-        elements = self._select(selector)
-        handler = self.click_handlers.get(selector)
-        if handler is not None:
-            for element in elements:
-                element.on_click = handler
-        return FakeLocator(elements, self)
-
-    def _select(self, selector: str) -> list[FakeElement]:
-        try:
-            soup = make_soup(self.html)
-            nodes = soup.select(selector)
-        except Exception:
-            return []
-        return [self._element_from_tag(node) for node in nodes]
-
-    @staticmethod
-    def _element_from_tag(node: Tag) -> FakeElement:
-        attrs: dict[str, str] = {}
-        for key in ("href", "class", "aria-disabled", "disabled", "src", "data-src", "role"):
-            value = node.get(key)
-            if value is None:
-                continue
-            attrs[key] = " ".join(value) if isinstance(value, list) else str(value)
-        disabled = attrs.get("aria-disabled", "").lower() == "true" or "disabled" in attrs
-        return FakeElement(html=str(node), attrs=attrs, disabled=disabled)
-
-
-class FakeBrowser:
-    def __init__(self, page: FakePage) -> None:
-        self.page = page
-        self.state_files: list[Any] = []
-
-    @contextmanager
-    def session(self, state_file: Any = None) -> Iterator[FakePage]:
-        self.state_files.append(state_file)
-        yield self.page
+    def close(self) -> None:
+        self.closed = True

@@ -1,44 +1,74 @@
 # Web Scraper
 
-A config-driven, CSS-selector-based scraper for marketplace and classifieds
+A config-driven, CSS-selector-based HTTP scraper for marketplace and classifieds
 sites. It ships with adapters for **Facebook Marketplace**, **eBay**, and
-**Craigslist**, and is structured so new sites can be added with a YAML config
-and (usually) a tiny adapter class.
+**Craigslist**, persists results incrementally to SQLite, and includes
+interactive, saved-query, watch mode, cookie import, offline parsing, and a
+small local dashboard.
 
-The browser (Playwright/Chromium) is used only to load pages, log in, wait for
-cards, and advance pagination. HTML cards are parsed offline with
-BeautifulSoup/SoupSieve, which keeps extraction declarative, fast, and easy to
-debug without a browser.
+Version 2 uses **`curl_cffi`** for browser-like TLS/HTTP2 impersonation and
+**BeautifulSoup/SoupSieve** for extraction. It does **not** use Playwright,
+Selenium, Chromium, or any browser automation. No HTTP client can guarantee
+that a site will never challenge it; this project tries to look like a normal
+browser HTTP session, supports imported browser cookies and proxies, and fails
+clearly when blocked instead of returning garbage.
+
+## Supported Sites
+
+| Site | Aliases | `--location` | Pagination | HTTP profile |
+| --- | --- | --- | --- | --- |
+| `facebook_marketplace` | `facebook`, `fb`, `fb_marketplace`, `marketplace` | Marketplace region slug (`toronto`, `nyc`) | `none` | `chrome` |
+| `ebay` | `e_bay` | Optional postal code (`_stpos`) | `url` (`_pgn`, max 5 pages) | `firefox` + homepage warm-up |
+| `craigslist` | `cl` | Region subdomain (`toronto`, `sfbay`, `newyork`) | `url` (`s`, step 120, max 5 pages) | `chrome` |
+
+Live-site notes:
+
+- **Facebook Marketplace:** the public first page is usually fetchable over
+  plain HTTP (about 12-24 listings) without cookies. Marketplace pages do not
+  expose a server-side next page to plain HTTP clients, so pagination is
+  `none`. Some sessions or regions get a login wall or CAPTCHA; import browser
+  cookies with `webscraper cookies import` if that happens.
+- **eBay:** `https://www.ebay.ca` is the default because `www.ebay.com`
+  frequently returns a JavaScript-only "Pardon Our Interruption" challenge.
+  eBay can still challenge repeated requests from the same connection; wait,
+  use `--proxy`, or try another regional domain via a custom config.
+- **Craigslist:** search pages use regional subdomains. The current and legacy
+  card layouts are both supported. Advancing the `s` offset can return an
+  identical page, which the engine detects and stops on.
 
 ## Features
 
-- **Declarative site configs** (YAML): card selectors, field selector chains,
-  pagination, blockers, wait timings, throttling, URL rules, and session setup.
-- **Adapter architecture**: `BaseScraper` owns the engine; site classes only
-  build search URLs, define listing-ID patterns, and apply small post-processing
-  hooks.
-- **Resilient extraction**: each field has an ordered list of CSS selectors
-  (first non-empty wins), supporting text/attribute extraction, regex
-  filtering/grouping, own-text extraction, and `@self` card-root selectors.
-- **Pagination strategies**: `none`, URL-parameter pagination, next-button
-  clicking, and infinite scroll with optional "load more" clicks.
-- **Anti-bot awareness**: detects login walls, CAPTCHA iframes, and text
-  markers; raises a clear error instead of exporting empty/garbage results.
-- **Session persistence**: headed manual login saves Playwright storage state
-  (cookies + localStorage) for logged-in sites such as Facebook Marketplace.
-- **De-duplication and caps**: listings are de-duplicated by URL (or content
-  hash) and capped by `--max-items`.
-- **Exports**: JSON (with run metadata), JSONL, and CSV, written atomically.
-- **Offline tooling**: `parse` extracts listings from saved/streamed HTML and
-  `validate-config` checks a YAML config without touching a browser.
-- **Test suite**: 208 offline tests covering normalization, selector dialect,
-  config validation, parsing, exporters, adapters, pagination engine behavior,
-  and CLI commands (no browser or network required).
+- **Declarative site configs (YAML):** card selectors, ordered field selector
+  chains, pagination, blockers, throttling, HTTP impersonation, URL rules, and
+  session setup.
+- **Adapter architecture:** `BaseScraper` owns the HTTP engine; site classes
+  only build search URLs, define listing-ID patterns, and apply small
+  post-processing hooks.
+- **Resilient extraction:** first non-empty CSS selector wins, with regex
+  filtering/grouping, own-text extraction, `@self` card-root selectors, and
+  exclusions.
+- **HTTP transport:** `curl_cffi` impersonation profiles, optional warm-up
+  requests, cookie persistence, custom headers, proxy support, retries with
+  `Retry-After` handling, and pacing.
+- **Blocker detection:** detects login redirects/dialogs, CAPTCHA elements,
+  anti-bot challenge pages, and HTTP 401/403/429 responses, raising a clear
+  `AccessBlockedError`.
+- **SQLite persistence:** saved queries, listings, query/listing links, runs,
+  and price history. Listings are committed as they arrive during a run.
+- **Interactive mode:** type one or more item names and watch them get scraped,
+  displayed, and saved immediately.
+- **Watch mode:** re-run saved active queries on an interval while the database
+  keeps updating.
+- **Local dashboard:** read-only auto-refreshing HTML page and JSON API served
+  by the Python standard library.
+- **Compatible exports:** JSON, JSONL, and CSV for live scrapes or DB queries.
+- **Offline tooling:** `parse` extracts listings from saved HTML and
+  `validate-config` checks a YAML config without network access.
 
 ## Requirements
 
 - Python 3.10+ (developed and tested on Python 3.12)
-- Playwright Chromium binaries for live scraping
+- `curl_cffi` (no browser binaries or Playwright install required)
 - `uv` (recommended) or `pip`
 
 ## Installation
@@ -48,7 +78,6 @@ Using `uv`:
 ```bash
 uv venv --python 3.12
 uv pip install -e ".[dev]"
-uv run playwright install chromium
 ```
 
 Using `pip`:
@@ -57,13 +86,6 @@ Using `pip`:
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
-playwright install chromium
-```
-
-If Chromium fails to launch on Linux due to missing system libraries, run:
-
-```bash
-playwright install --with-deps chromium
 ```
 
 After an editable install the `webscraper` command is available in the virtual
@@ -71,18 +93,29 @@ environment (or run `python -m webscraper`).
 
 ## Quick Start
 
-### 1. Log in to Facebook Marketplace (one time)
+### 1. Optional: import browser cookies
+
+Crawling works without cookies in many cases, but sites may require a logged-in
+or challenged browser session. Log in with your normal browser, export the
+site's cookies in any of these formats, and import them:
+
+- Netscape `cookies.txt` (browser extensions such as "Get cookies.txt LOCALLY")
+- Playwright storage-state JSON (`{"cookies": [...], "origins": [...]}`)
+- A JSON list of cookie objects
+- A JSON object mapping cookie names to values
+- A raw `Cookie: name=value; other=value` header
 
 ```bash
-webscraper login facebook
+webscraper cookies import facebook cookies.txt
+webscraper cookies import ebay --domain .ebay.ca cookies.txt
+webscraper cookies show facebook       # metadata only; values are hidden
+webscraper cookies clear facebook      # delete the saved session
 ```
 
-A headed Chromium window opens at the site's login URL. Log in manually
-(including any 2FA/CAPTCHA), return to the terminal, and press Enter. The
-session is saved to `sessions/facebook_marketplace.json`.
-
-This file contains cookies/localStorage and is git-ignored. Do not share it.
-Re-run `login` when the session expires.
+The normalized session is written atomically with mode `0600` to the site's
+`session.state_file` (default `sessions/<site>.json`). This file contains
+authentication cookies and is git-ignored. Do not commit or share it. Re-import
+fresh cookies when a session expires.
 
 ### 2. Dry-run a request
 
@@ -90,8 +123,9 @@ Re-run `login` when the session expires.
 webscraper scrape facebook -q "road bike" -l toronto --dry-run
 ```
 
-This validates flags/config and prints the resolved start URL, pagination
-strategy, session path, and limits without launching a browser.
+Prints the resolved start URL, pagination strategy, session path,
+impersonation profile, limits, and database path as JSON without making network
+requests or creating the database.
 
 ### 3. Scrape
 
@@ -114,83 +148,182 @@ Craigslist (`-l` is the regional subdomain):
 webscraper scrape craigslist -q "road bike" -l sfbay --max-pages 2 -f json jsonl
 ```
 
-Use `--url` instead of `--query`/`--location` to start from a direct search URL:
+Direct search URL:
 
 ```bash
-webscraper scrape ebay --url "https://www.ebay.com/sch/i.html?_nkw=road+bike" --max-pages 1
+webscraper scrape ebay --url "https://www.ebay.ca/sch/i.html?_nkw=road+bike" --max-pages 1
 ```
 
-### 4. Inspect supported sites
+Every scrape saves/updates the query, writes each listing to SQLite as it
+arrives (linked to the query and recorded in price history when price changes),
+records a run row, exports the requested files, and prints a JSON summary to
+stdout.
+
+### 4. Interactive item names
 
 ```bash
-webscraper sites
-webscraper sites --json
+webscraper interactive -s craigslist -l sfbay --max-items 25
+webscraper interactive          # prompts for site, location, and item names
 ```
+
+Enter item names one at a time or comma-separated (`road bike, mountain bike`),
+then leave a blank line (or press Ctrl-D) to finish. Each item is scraped,
+printed, and saved to SQLite immediately.
+
+### 5. Saved queries and watch mode
+
+```bash
+webscraper queries add ebay -q "road bike" --max-items 30 --max-pages 2
+webscraper queries add facebook -q "road bike" -l toronto
+webscraper queries list
+webscraper queries run                 # run active saved queries once
+webscraper watch --once                # one cycle over active queries
+webscraper watch --interval 300        # keep running every 5 minutes
+webscraper watch 1 3 --iterations 2    # specific query IDs, two cycles
+webscraper queries disable 2
+webscraper queries remove 2
+```
+
+### 6. Inspect stored data
+
+```bash
+webscraper items --site ebay --search "road bike" --min-price 100 --max-price 1500
+webscraper items --query-id 1 --json
+webscraper items --site craigslist --format csv --output outputs/items.csv
+webscraper runs --limit 10
+webscraper queries list --json
+```
+
+### 7. Open the dashboard
+
+```bash
+webscraper dashboard                   # http://127.0.0.1:8765/
+webscraper dashboard --host 127.0.0.1 --port 8080 --db data/webscraper.db
+```
+
+The dashboard is read-only, auto-refreshes every 5 seconds, and opens a fresh
+SQLite snapshot per request, so it updates while `watch` is running. It includes
+listing filters and `GET /api/listings` returning JSON (`stats`, `queries`,
+`listings`).
 
 ## CLI Reference
 
 ```text
-webscraper [--version] {scrape,login,sites,parse,validate-config} ...
+webscraper [--version] {scrape,interactive,watch,queries,items,runs,cookies,dashboard,sites,parse,validate-config} ...
 ```
 
 ### `webscraper scrape SITE`
 
 | Flag | Description |
 | --- | --- |
-| `site` | Site name or alias: `facebook` (`fb`, `fb_marketplace`, `marketplace`), `ebay` (`e_bay`), `craigslist` (`cl`) |
+| `site` | Site name or alias (see table above) |
 | `-q, --query` | Search query |
-| `-l, --location` | Facebook: Marketplace region slug (`toronto`, `nyc`); Craigslist: region subdomain (`sfbay`); eBay: optional postal code |
+| `-l, --location` | Facebook: region slug; Craigslist: region subdomain; eBay: optional postal code |
 | `--url` | Direct search URL (alternative to `-q`/`-l`) |
 | `--max-items` | Maximum listings to collect (default 50) |
-| `--max-pages` | Override the site's page limit (for `scroll`, overrides `max_scrolls`) |
+| `--max-pages` | Override the site's page limit |
+| `--config` | Custom site YAML config path |
+| `--impersonate` | Override HTTP impersonation profile (`chrome`, `firefox`, `safari`, `edge`, ...) |
+| `--proxy` | Optional proxy URL, e.g. `http://host:port` or `socks5://host:port` |
+| `--session-dir` | Directory for session/cookie files (overrides config `state_file` path) |
+| `--no-save-session` | Do not write cookies back to the session file after scraping |
+| `--db` | SQLite database path (default `$WEBSCRAPER_DB` or `data/webscraper.db`) |
 | `-f, --format` | One or more of `json`, `csv`, `jsonl` (default `json`) |
 | `-o, --output-dir` | Output directory (default `outputs`) |
-| `--config` | Custom site YAML config path |
-| `--session-dir` | Directory for the session file (overrides the config path, keeping the file name) |
-| `--headed` | Show the browser window |
-| `--slow-mo-ms` | Slow Playwright actions by N milliseconds |
-| `--no-save-session` | Do not write the session back to disk after scraping |
-| `--dry-run` | Print resolved request info as JSON and exit |
-| `-v, --verbose` / `--quiet` | Logging level (logs go to stderr; command results go to stdout) |
+| `--dry-run` | Validate and print resolved request info as JSON without network or DB writes |
+| `-v, --verbose` / `--quiet` | Logging level (logs go to stderr; results go to stdout) |
 
-Omit `--query` and pass `--url` if a site's search URL cannot be built from a
-query/location pair.
+### `webscraper interactive`
 
-### `webscraper login SITE`
+Prompts for site, location, and item names if not supplied. Flags: `-s/--site`,
+`-l/--location`, `--max-items`, `--max-pages`, `--show-results` (default 20;
+all results are still stored), `--config`, `--impersonate`, `--proxy`,
+`--session-dir`, `--db`, `-v/--verbose`, `--quiet`.
 
-Opens a headed browser at `session.login_url`, waits for you to log in, and
-saves storage state to the session file. Only sites whose config defines
-`session.login_url` can use this command (currently Facebook Marketplace).
+### `webscraper watch [IDS ...]`
+
+Runs all active saved queries (or explicit IDs, or `--site` filtered active
+queries) repeatedly. Flags: `--interval` seconds (default 300), `--iterations`
+(0 = forever), `--once`, `--site`, `--config`, `--impersonate`, `--proxy`,
+`--session-dir`, `--db`, `-v/--verbose`, `--quiet`. Per-query errors are
+reported and do not stop the cycle.
+
+### `webscraper queries`
+
+- `queries list [--json] [--active] [--site SITE] [--db DB]`
+- `queries add SITE [-q QUERY] [-l LOCATION] [--url URL] [--max-items N] [--max-pages N] [--config PATH] [--db DB]` — validates the site/config/URL and saves without scraping.
+- `queries remove ID` / `queries enable ID` / `queries disable ID`
+- `queries run [IDS ...] [--all] [--site SITE] [--config PATH] [--impersonate PROFILE] [--proxy URL] [--session-dir DIR] [--db DB]` — runs active queries by default, or explicit IDs, or all saved queries including inactive with `--all`.
+
+### `webscraper items`
+
+Filters and exports database listings: `--site`, `--query-id`, `-s/--search`
+(title, location, price text), `--min-price`, `--max-price`, `--limit`
+(default 50), `--offset`, `--json`, `-f/--format {json,csv,jsonl}`, `-o/--output`,
+`--db`. `--output` is required for CSV/JSONL; JSON can go to stdout or a file.
+CSV/JSON exports include database fields such as `id`, `first_seen_at`,
+`last_seen_at`, and `domain`.
+
+### `webscraper runs`
+
+`--query-id`, `--limit` (default 20), `--json`, `--db`. Shows status, pages,
+found/new/updated counts, timestamps, warnings, and errors.
+
+### `webscraper cookies`
+
+- `cookies import SITE FILE [--domain DOMAIN] [--config PATH] [--session-dir DIR]`
+- `cookies show SITE [--config PATH] [--session-dir DIR]`
+- `cookies clear SITE [--config PATH] [--session-dir DIR]`
+
+### `webscraper dashboard`
+
+`--host` (default `127.0.0.1`), `--port` (default `8765`), `--db`,
+`-v/--verbose`, `--quiet`.
 
 ### `webscraper sites [--json]`
 
-Lists adapters, aliases, login requirements, pagination strategies, and config
-paths.
+Lists adapters, aliases, login requirements, impersonation profile, base URL,
+pagination strategy, and config path.
 
 ### `webscraper parse SITE --html FILE`
 
 Parses saved HTML offline (or stdin with `--html -`) using a site config.
-
-| Flag | Description |
-| --- | --- |
-| `--html` | Path to an HTML file, or `-` for stdin |
-| `--base-url` | Base URL for resolving relative links (defaults to `base_url` in the config) |
-| `--config` | Custom site YAML config path |
-| `--max-items` | Limit parsed listings |
-| `-f, --format` | `json` to stdout, or `json`/`csv`/`jsonl` with `--output` |
-| `-o, --output` | Write listings to this file and print a small JSON summary |
+Flags: `--base-url` (defaults to config `base_url`), `--config`, `--max-items`,
+`-f/--format {json,csv,jsonl}` and `-o/--output` (CSV/JSONL require `--output`;
+stdout is JSON only).
 
 ### `webscraper validate-config PATH`
 
 Validates a YAML config (unknown keys, selector syntax, pagination
-requirements, session rules, etc.) and prints a JSON summary.
+requirements, HTTP settings, session rules, etc.) and prints a JSON summary.
 
-## Output
+## Database
 
-Files are written to `outputs/<site>_<UTC timestamp>.{json,csv,jsonl}` by
-default, using atomic replace.
+The default database is `data/webscraper.db` (override with `--db` or the
+`WEBSCRAPER_DB` environment variable). It is normal SQLite, opened in WAL mode
+with foreign keys enabled so the dashboard or external tools can read while a
+scrape is writing.
+
+| Table | Purpose |
+| --- | --- |
+| `queries` | Unique saved `(site, query, location, url)` searches, limits, active flag, last run status/error |
+| `listings` | Unique `(site, dedupe_key)` listings with price, URL, location, `first_seen_at`, `last_seen_at`, `extra_json` |
+| `query_listings` | Many-to-many links; a listing is stored once even if multiple queries find it |
+| `price_history` | One row initially and another whenever price, currency, or price text changes |
+| `runs` | Per-query run history: status, pages, found/new/updated counts, warnings, error, timestamps |
+
+Listing dedupe strips URL fragments/query strings for the key (`url:...`) and
+falls back to a content hash when no URL exists. Query identity is
+case-insensitive for query/location.
+
+## Output and Exports
+
+`scrape` writes `outputs/<site>_<UTC timestamp>.{json,csv,jsonl}` atomically
+for each requested format.
 
 ### JSON
+
+A metadata envelope around normalized listing objects:
 
 ```json
 {
@@ -198,8 +331,8 @@ default, using atomic replace.
     "site": "ebay",
     "query": "road bike",
     "location": null,
-    "start_url": "https://www.ebay.com/sch/i.html?_nkw=road+bike&_ipg=60",
-    "final_url": "https://www.ebay.com/sch/i.html?_nkw=road+bike&_ipg=60&_pgn=2",
+    "start_url": "https://www.ebay.ca/sch/i.html?_nkw=road+bike&_ipg=60",
+    "final_url": "https://www.ebay.ca/sch/i.html?_nkw=road+bike&_ipg=60&_pgn=2",
     "pages_visited": 2,
     "count": 4,
     "warnings": [],
@@ -212,10 +345,10 @@ default, using atomic replace.
     {
       "site": "ebay",
       "title": "Trek Domane SL5 Carbon Road Bike",
-      "url": "https://www.ebay.com/itm/234567890123",
+      "url": "https://www.ebay.ca/itm/234567890123",
       "price": 1250.0,
-      "currency": "USD",
-      "price_raw": "US $1,250.00",
+      "currency": "CAD",
+      "price_raw": "C $1,250.00",
       "location": "from Canada",
       "image": "https://i.ebayimg.com/images/g/bbb/s-l225.jpg",
       "listed_at": "2d left",
@@ -239,9 +372,9 @@ Stable column order:
 site,title,price,currency,price_raw,location,url,image,listed_at,listing_id,scraped_at,extra
 ```
 
-`extra` is JSON-encoded. Prices are normalized to floats while `price_raw`
-keeps the original text; `currency` is inferred from the price text or the
-config's `default_currency` when a numeric price exists.
+`extra` is JSON-encoded. Prices are normalized to floats while `price_raw` keeps
+the original text; `currency` is inferred from the price text or the config's
+`default_currency` when a numeric price exists.
 
 ## Architecture
 
@@ -249,12 +382,15 @@ config's `default_currency` when a numeric price exists.
 src/webscraper/
   cli.py            argparse CLI commands and JSON summaries
   config.py         frozen dataclasses + YAML loader/validator
-  selector.py       CSS selector dialect, field extraction, card selection
+  http_client.py    curl_cffi session, impersonation, warm-up, retries, cookies
+  cookies.py        cookie file formats and session persistence
+  db.py             SQLite schema and incremental persistence
+  dashboard.py      stdlib read-only HTTP dashboard and JSON API
+  base.py           generic HTTP scraping engine and pagination
+  selector.py       CSS/SoupSieve extraction and validation
   normalize.py      text cleanup, price/currency parsing, URL normalization
   models.py         Listing, ScrapeRequest, ScrapeResult, ListingCollector
   parser.py         HTML cards -> Listing objects
-  browser.py        Playwright lifecycle, storage state, navigation retries
-  base.py           generic scraping engine (waiting, blockers, pagination)
   exporters.py      atomic JSON/JSONL/CSV writers
   exceptions.py     typed error hierarchy (ScraperError subclasses)
   sites/
@@ -272,16 +408,18 @@ tests/              offline unit/integration tests + HTML fixtures
 Scrape flow:
 
 1. CLI loads the adapter and config, builds a `ScrapeRequest`, and resolves the
-   start URL.
-2. `BaseScraper.scrape` opens a browser context (loading saved session state if
-   configured) and navigates with retries.
-3. On each page the engine checks blockers, waits for a card selector (or a
-   no-results marker), reads `outerHTML` for cards across the selector chain,
-   and parses them with SoupSieve selectors.
+   start URL. In DB-backed commands the query is saved/updated first.
+2. `BaseScraper.scrape` creates an `HttpClient` (loading saved cookies if the
+   session file exists), checks login-session warnings, and begins fetching.
+3. For each page, the engine retries transient errors, applies blockers,
+   recognizes no-results markers, selects cards with SoupSieve, and parses
+   fields. Each listing is passed to a callback that commits it to SQLite
+   immediately.
 4. Site `postprocess_listing` hooks add listing IDs and drop junk rows.
-5. The pagination strategy (`none`, `url`, `click`, `scroll`) advances until
-   `max_items`, page limits, empty-page thresholds, or stale scroll rounds.
-6. Listings are exported and a JSON summary is printed to stdout.
+5. Pagination (`none`, `url`, or `next`) advances until `max_items`, page
+   limits, no-results markers, repeated/empty pages, or a missing next link.
+6. Cookies are saved back to the session file (unless disabled), exports are
+   written, the run row is finished, and a JSON summary is printed.
 
 ## Site Configuration
 
@@ -299,21 +437,23 @@ per_page: 60                          # optional template helper
 notes: >
   Free-form documentation for maintainers.
 
-wait:
-  card_timeout_ms: 15000              # max wait for a card selector
-  settle_ms: 800                      # pause after navigation
-  poll_ms: 250                        # polling interval while waiting
+http:
+  impersonate: chrome                 # curl_cffi profile: chrome, firefox, safari, edge, ...
+  timeout_s: 30                       # 1-300 seconds
+  warmup_url: https://www.example.com/   # optional; visited once per host before search
+  headers:                            # optional extra request headers
+    Accept-Language: en-CA,en;q=0.9
 
 throttle:
-  min_delay_s: 1.5                    # random delay range between pages
+  min_delay_s: 1.5                    # random delay between pages
   max_delay_s: 3.0
-  navigation_retries: 2               # retries for failed page loads
+  navigation_retries: 2               # retries for failed/transient HTTP requests
 
 blockers:                             # raise AccessBlockedError when matched
   - selector: 'iframe[src*="captcha"]'
-    message: "CAPTCHA appeared; slow down or solve it in headed mode."
+    message: "CAPTCHA appeared; slow down, import fresh cookies, or use --proxy."
   - url_contains: "/login"
-    message: "Redirected to login; run webscraper login example first."
+    message: "Redirected to login; import browser cookies first."
 
 session:
   requires_login: false
@@ -321,41 +461,34 @@ session:
   state_file: sessions/{site}.json           # {site} is replaced with canonical site name
 
 pagination:
-  strategy: url                       # none | url | click | scroll
-  max_pages: 5                        # used by url/click strategies
+  strategy: url                       # none | url | next
+  max_pages: 5
   empty_pages_to_stop: 2              # stop after N consecutive pages with no new items
-  url:
+  url:                                # required for strategy: url
     param: page
     start: 1
-    step: 1
-  next:                               # click strategy
+    step: 1                           # non-zero; may be negative
+  next:                               # required for strategy: next
     selectors:
       - 'a.pagination__next'
-      - 'button[aria-label="Next"]'
+      - 'a[aria-label="Next"]'
     disabled_class_fragment: disabled
-  scroll:                             # scroll strategy
-    max_scrolls: 15
-    pause_ms: 1800
-    scroll_fraction: 0.85             # fraction of viewport height per step (jittered)
-    stale_rounds: 3                   # stop after N passes with no new listings
-    load_more_selectors:
-      - 'div[role="button"]:has-text("See more")'
 
 url_rules:
   strip_query: true                   # remove query string from listing URLs
   strip_fragment: true
-  remove_params:                      # extra query params to drop
+  remove_params:
     - tracking_id
 
 extract:
   card:
-    selectors:                        # Playwright selectors; all matches are combined
+    selectors:                        # SoupSieve selectors; all matches are combined
       - 'li.search-result'
       - 'div.search-card'
-    exclude_selectors:                # SoupSieve selectors; nodes removed before parsing
+    exclude_selectors:                # nodes removed before parsing
       - 'div[aria-label="Sponsored"]'
-    no_results_selectors:             # Playwright selectors; visible => legitimate empty page
-      - 'div.no-results:has-text("No listings found")'
+    no_results_selectors:             # matching page means legitimate empty result
+      - 'div.no-results:-soup-contains("No listings found")'
     fields:
       title:                          # required field
         selectors:
@@ -364,7 +497,6 @@ extract:
       price:
         selectors:
           - 'span.price'
-          - 'div.price::text'
       location:
         selectors:
           - 'span.location'
@@ -384,26 +516,21 @@ extract:
 
 ### Selector dialect
 
-Two selector engines are used depending on the section:
+All selectors (`extract.card.selectors`, `exclude_selectors`,
+`no_results_selectors`, field selectors, blockers, and `pagination.next`) are
+evaluated offline on HTML with BeautifulSoup/SoupSieve. They support standard
+CSS plus SoupSieve extensions such as `:-soup-contains("text")`, `:not(...)`,
+and `:has(...)`. There are no Playwright-only selectors (`:has-text(...)` is
+not available).
 
-- **BeautifulSoup / SoupSieve**: field `selectors`, `exclude_selectors`.
-  Supports standard CSS plus SoupSieve extensions such as
-  `:-soup-contains("text")`, `:not(...)`, and `:has(...)`.
-- **Playwright**: `extract.card.selectors`, `no_results_selectors`,
-  `blockers[].selector`, `pagination.next.selectors`, and
-  `load_more_selectors`. Playwright-only pseudo-classes like `:has-text(...)`
-  work here.
-
-Card selectors form a chain for alternative layouts. When scraping live pages,
-matches from every card selector are combined and de-duplicated by HTML; the
-offline parser de-duplicates identical/nested nodes.
-
-Each field accepts either a selector string or a mapping with these options:
+Card selectors form a chain for alternative layouts. Matches are combined and
+de-duplicated by HTML/node ancestry. Each field accepts either a selector string
+or a mapping with these options:
 
 | Option | Meaning |
 | --- | --- |
 | `selectors` | String or list of CSS selectors, tried in order. The first non-empty value wins. |
-| `attr` | Attribute to read instead of text. Default `text`; `own_text` reads only direct text children (useful when wrappers contain nested spans). |
+| `attr` | Attribute to read instead of text. Default `text`; `own_text` reads only direct text children. |
 | `regex` | Regex applied with `search`; extracts the match (whole match if no groups, otherwise `group`, default 1). |
 | `group` | Capture group used by `regex` (default 1; 0 is the whole match). |
 | `filter_regex` | Value must match this regex or it is skipped. |
@@ -420,34 +547,42 @@ Supported card fields are `title` (required), `price`, `location`, `url`,
 `image`, and `listed_at`. Price strings are normalized to a float plus currency
 (for example `US $1,250.00` -> `1250.0 USD`, `C $1,500.00` -> `1500.0 CAD`,
 `Free` -> `0.0`); what cannot be parsed stays `None` while `price_raw` preserves
-the original text.
+the original text. Configure `default_currency` for sites whose prices omit a
+currency prefix (eBay is configured as `CAD`).
 
 ### Pagination behavior
 
 - `none`: fetch only the start URL.
 - `url`: rewrites the configured query parameter (`start + (n-1) * step`) and
-  navigates. Stops at `max_pages`, `max_items`, repeated URLs, or after
-  `empty_pages_to_stop` consecutive pages with no new listings.
-- `click`: clicks the first visible next control, waits for URL or content
-  signature change to finish, and stops if the control is missing/disabled or
-  no new listings appear. Falls back to navigating the control's `href` if the
-  click fails.
-- `scroll`: scrolls in jittered viewport fractions, optionally clicking a
-  load-more button each pass, and re-parses cards after each pass. Stops at
-  `max_scrolls` (or `--max-pages`), `max_items`, or after `stale_rounds` passes
-  with no new listings. `pages_visited` counts scroll passes.
+  navigates. Stops at `max_pages`, `max_items`, repeated URLs, no-results
+  markers, or after `empty_pages_to_stop` consecutive pages with no new
+  listings.
+- `next`: reads the next-page link's `href` from the page HTML and navigates to
+  it (resolved relative to the current URL). Stops if the next link is
+  missing/disabled (`disabled` attr, `aria-disabled="true"`, disabled class on
+  the control or its parent), points to the same/already visited URL, or no new
+  listings appear for `empty_pages_to_stop` pages.
 
-Before each navigation, a random delay between `throttle.min_delay_s` and
-`throttle.max_delay_s` is applied.
+Before each page after the first, a random delay between `throttle.min_delay_s`
+and `throttle.max_delay_s` is applied. HTTP 429/5xx responses and transport
+errors are retried up to `navigation_retries` times, honoring `Retry-After`
+when present; HTTP 401/403/429 or matching blockers raise `AccessBlockedError`.
 
-### Facebook login and sessions
+### Sessions and cookies
 
-`facebook_marketplace.yaml` sets `session.requires_login: true` and
-`login_url`. When the session file is missing, scraping continues with a warning
-because some Marketplace pages may still load; if Facebook redirects to login or
-shows a login dialog, a blocker raises `AccessBlockedError` with instructions to
-run `webscraper login facebook`. Use `--headed` to watch a run or solve a
-CAPTCHA manually.
+There is no browser login command. Log in with your own browser and import the
+cookies, or omit cookies if the site allows public access:
+
+```bash
+webscraper cookies import facebook cookies.txt
+webscraper cookies import craigslist cookies.txt
+```
+
+If `session.requires_login` is true and no session file exists, scraping adds a
+warning and continues; the site's blocker config raises `AccessBlockedError` if
+a login wall actually appears. At the end of a scrape, cookies from the HTTP
+session are written back to the session file unless `--no-save-session` is
+used. Session files and `data/` databases are git-ignored by default.
 
 ## Adding a New Site
 
@@ -480,18 +615,18 @@ CAPTCHA manually.
    `postprocess_listing`; override only what differs.
 
 3. Register the class in `_SCRAPER_CLASSES` in
-   `src/webscraper/sites/registry.py` (and import it there).
+   `src/webscraper/sites/registry.py` (and import it there). The config's
+   `site` value must match the adapter's `site_name`.
 
 4. Add an HTML fixture under `tests/fixtures/` and tests for parsing, URL
    building, and the config, then run the test suite.
 
 ## Debugging Selectors
 
-Marketplaces change markup often. To repair a site without running a browser:
+Marketplaces change markup often. To repair a site without network access:
 
-1. Save the rendered page HTML: open the page in a headed browser
-   (`webscraper scrape ... --headed --max-pages 1`), use DevTools "Copy
-   outerHTML" on the results container, or save from a browser extension.
+1. Save the page HTML: use your browser's "Save Page As" / devtools "Copy
+   outerHTML", or save a response body from a normal scrape.
 2. Run the offline parser against it:
 
    ```bash
@@ -502,19 +637,23 @@ Marketplaces change markup often. To repair a site without running a browser:
 
 3. Edit the YAML field/card selectors (or copy the YAML and pass `--config`)
    until output looks right, then validate the config and run a live scrape.
-4. `--html` works with saved fixtures for regression testing too.
 
 Typical failures:
 
-- `No listing cards appeared ... within N ms`: no card selector matched and no
-  no-results marker appeared. The page may be blocked, still loading, or using
-  new markup. Try `--headed`, check blockers, and inspect card selectors.
+- `No listing cards found ...`: card selectors did not match and no no-results
+  marker matched. The page may be blocked, a challenge page, or using new
+  markup. Check blockers, refresh cookies, or inspect a saved page.
 - `Matched N card(s) ... but extracted no usable listings`: card selectors
   matched but field selectors (usually `title`) did not. Check field chains.
-- `AccessBlockedError`: a blocker config matched. For CAPTCHA/login walls,
-  rerun with `--headed` or refresh the saved session.
+- `AccessBlockedError`: a blocker matched or HTTP 401/403/429 was returned. For
+  CAPTCHA/login walls, import fresh browser cookies, slow down, or use
+  `--proxy`.
 - Empty output from a legitimate empty search: add a `no_results_selectors`
-  entry so the page is recognized instead of timing out.
+  entry so the page is recognized instead of raising a structure error.
+
+Useful live options: `--dry-run` to inspect the resolved request,
+`--impersonate firefox` to change the TLS/HTTP2 profile, and `--proxy` to route
+through a different connection.
 
 ## Running Tests
 
@@ -528,20 +667,27 @@ or, with `uv`:
 uv run pytest -q
 ```
 
-Tests are fully offline: Playwright and network access are replaced by HTML
-fixtures and fake browser/page doubles (`tests/fakes.py`).
+Tests are fully offline: HTTP requests are replaced by fake fetcher/session
+doubles (`tests/fakes.py`), and site pages are local HTML fixtures. The suite
+covers normalization, selector dialect, config validation, parsing, exporters,
+HTTP transport/cookies, SQLite persistence, dashboard/API, scraping engine
+behavior, and CLI commands.
 
 ## Project Limits and Responsible Use
 
 - This project does not bypass login walls, CAPTCHAs, or bot protections. It
-  uses a normal browser session that you authenticate yourself.
+  uses browser-like HTTP impersonation and, optionally, cookies you export from
+  your own authenticated browser.
+- HTTP impersonation improves compatibility with normal browser endpoints; it
+  cannot guarantee that a site will never rate-limit or challenge a connection.
 - Respect each site's Terms of Service, robots.txt, and applicable laws. Keep
   concurrency low and leave the built-in throttling in place.
-- Facebook Marketplace layout and class names change frequently; expect to
-  refresh `facebook_marketplace.yaml` selectors periodically. eBay and
-  Craigslist also change markup from time to time, but their configs already
-  include fallback card layouts.
-- Session files (`sessions/*.json`) contain authentication cookies. They are
-  git-ignored; never commit or share them.
+- Facebook Marketplace markup and GraphQL-backed pagination change frequently;
+  expect to refresh `facebook_marketplace.yaml` selectors periodically and note
+  that plain HTTP currently only reaches the first page. eBay and Craigslist
+  also change markup from time to time, but their configs include fallback card
+  layouts.
+- Session files (`sessions/*.json`) and imported cookie files contain
+  authentication secrets. They are git-ignored; never commit or share them.
 - Scraped prices/currencies are best-effort heuristics; validate before using
   them for financial decisions.

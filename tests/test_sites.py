@@ -9,13 +9,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from webscraper.browser import BrowserSettings
 from webscraper.config import (
     ThrottleConfig,
     load_builtin_config,
     load_site_config,
 )
 from webscraper.exceptions import ConfigError, ValidationError
+from webscraper.http_client import HttpSettings
 from webscraper.models import Listing, ScrapeRequest
 from webscraper.sites import (
     CraigslistScraper,
@@ -60,11 +60,16 @@ def test_describe_sites():
     for info in infos:
         assert info["error"] is None
         assert Path(info["config"]).is_file()
-    assert by_site["facebook_marketplace"]["requires_login"] is True
-    assert by_site["facebook_marketplace"]["strategy"] == "scroll"
+    assert by_site["facebook_marketplace"]["requires_login"] is False
+    assert by_site["facebook_marketplace"]["strategy"] == "none"
+    assert by_site["facebook_marketplace"]["impersonate"] == "chrome"
+    assert by_site["facebook_marketplace"]["base_url"] == "https://www.facebook.com"
     assert by_site["ebay"]["requires_login"] is False
     assert by_site["ebay"]["strategy"] == "url"
+    assert by_site["ebay"]["impersonate"] == "firefox"
+    assert by_site["ebay"]["base_url"] == "https://www.ebay.ca"
     assert by_site["craigslist"]["aliases"] == ["cl"]
+    assert by_site["craigslist"]["strategy"] == "url"
 
 
 def test_create_scraper_returns_adapter():
@@ -142,10 +147,10 @@ def test_facebook_build_search_url():
 def test_ebay_build_search_url():
     adapter = create_scraper("ebay")
     assert adapter.build_search_url("road bike") == (
-        "https://www.ebay.com/sch/i.html?_nkw=road+bike&_ipg=60"
+        "https://www.ebay.ca/sch/i.html?_nkw=road+bike&_ipg=60"
     )
     with_location = adapter.build_search_url("bike", "M5V 2T6")
-    assert with_location == "https://www.ebay.com/sch/i.html?_nkw=bike&_ipg=60&_stpos=M5V+2T6"
+    assert with_location == "https://www.ebay.ca/sch/i.html?_nkw=bike&_ipg=60&_stpos=M5V+2T6"
     params = query_params(with_location)
     assert params["_nkw"] == ["bike"]
     assert params["_ipg"] == ["60"]
@@ -180,7 +185,7 @@ def test_resolve_start_url_prefers_direct_url():
 
 def test_ebay_next_page_url_preserves_other_params():
     adapter = create_scraper("ebay")
-    current = "https://www.ebay.com/sch/i.html?_nkw=bike&_ipg=60&_stpos=M5V"
+    current = "https://www.ebay.ca/sch/i.html?_nkw=bike&_ipg=60&_stpos=M5V"
     next_url = adapter.next_page_url(current, 2)
     assert next_url is not None
     params = query_params(next_url)
@@ -207,8 +212,9 @@ def test_craigslist_next_page_url_offsets():
     assert "#" not in third
 
 
-def test_scroll_site_has_no_url_pagination():
+def test_single_page_site_has_no_url_pagination():
     adapter = create_scraper("facebook_marketplace")
+    assert adapter.config.pagination.strategy == "none"
     assert adapter.next_page_url("https://www.facebook.com/marketplace/toronto/search?query=bike", 2) is None
 
 
@@ -243,29 +249,49 @@ def test_ebay_postprocess_filters_placeholder_and_sets_id():
 
 def test_craigslist_postprocess_sets_listing_id():
     adapter = create_scraper("craigslist")
-    listing = Listing(
-        site="craigslist",
-        title="Bike",
-        url="https://sfbay.craigslist.org/eby/bik/d/berkeley-bike/7712345681.html",
-    )
-    processed = adapter.postprocess_listing(listing)
-    assert processed is not None
-    assert processed.listing_id == "7712345681"
+    for url in (
+        "https://sfbay.craigslist.org/eby/bik/d/berkeley-bike/7712345681.html",
+        "https://www.craigslist.org/view/d/berkeley-bike/7712345681",
+    ):
+        listing = Listing(site="craigslist", title="Bike", url=url)
+        processed = adapter.postprocess_listing(listing)
+        assert processed is not None
+        assert processed.listing_id == "7712345681"
 
 
 def test_session_state_paths_and_override(tmp_path: Path):
     adapter = create_scraper("facebook")
     assert adapter.state_file_path() == Path("sessions/facebook_marketplace.json")
-    assert adapter._session_state_path() == Path("sessions/facebook_marketplace.json")
+    assert adapter._session_state_path() is None
 
     overridden = create_scraper("facebook", session_dir=tmp_path)
     assert overridden.state_file_path() == tmp_path / "facebook_marketplace.json"
+    assert overridden._session_state_path() is None
+
+    fb_file = tmp_path / "facebook_marketplace.json"
+    fb_file.write_text("{}", encoding="utf-8")
+    assert overridden._session_state_path() == fb_file
+
+    manifest_config = replace(
+        load_builtin_config("facebook_marketplace"),
+        session=replace(load_builtin_config("facebook_marketplace").session, requires_login=True),
+    )
+    manifest = create_scraper("facebook", config=manifest_config, session_dir=tmp_path / "missing")
+    assert manifest._session_state_path() == tmp_path / "missing" / "facebook_marketplace.json"
 
     ebay = create_scraper("ebay", session_dir=tmp_path)
     assert ebay._session_state_path() is None
     ebay_file = tmp_path / "ebay.json"
     ebay_file.write_text("{}", encoding="utf-8")
     assert ebay._session_state_path() == ebay_file
+
+
+def test_http_settings_override_config_defaults(tmp_path: Path):
+    settings = HttpSettings(impersonate="safari", timeout_s=7.5, proxy="http://proxy:8080")
+    adapter = create_scraper("ebay", http_settings=settings, session_dir=tmp_path)
+    assert adapter.settings is settings
+    assert adapter.config.http.impersonate == "firefox"
+    assert adapter.state_file_path() == tmp_path / "ebay.json"
 
 
 def test_human_delay_uses_configured_range():
@@ -277,7 +303,6 @@ def test_human_delay_uses_configured_range():
     adapter = create_scraper(
         "ebay",
         config=config,
-        browser_settings=BrowserSettings(),
         sleeper=sleeps.append,
         rng=random.Random(7),
     )

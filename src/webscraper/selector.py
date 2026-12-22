@@ -154,6 +154,19 @@ def validate_field_selector(selector: str, *, field_name: str) -> None:
         ) from exc
 
 
+def validate_html_selector(selector: str, *, where: str) -> None:
+    """Validate a page-level selector (cards, blockers, pagination) as SoupSieve CSS."""
+    if not isinstance(selector, str) or not selector.strip():
+        raise ConfigError(f"{where} must be a non-empty CSS selector.")
+    try:
+        css_compile(selector.strip())
+    except (SelectorSyntaxError, NotImplementedError) as exc:
+        raise ConfigError(
+            f"{where} has an invalid CSS selector {selector!r}: {exc}. "
+            "Page-level selectors are evaluated with BeautifulSoup/SoupSieve using standard CSS."
+        ) from exc
+
+
 def _node_value(node: Tag, attr: str) -> Optional[str]:
     effective = (attr or "text").strip()
     if effective == "text":

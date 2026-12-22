@@ -14,45 +14,47 @@ from webscraper.selector import FieldSpec, make_soup, select_cards
 def test_parse_ebay_fixture(fixture_html):
     config = load_builtin_config("ebay")
     html = fixture_html("ebay.html")
-    base = "https://www.ebay.com/sch/i.html?_nkw=road+bike"
+    base = "https://www.ebay.ca/sch/i.html?_nkw=road+bike"
     listings = parse_listings_from_html(html, config, base)
 
     assert len(listings) == 4
 
     first = listings[0]
     assert first.site == "ebay"
-    assert first.title == "Shop on eBay"
-    assert first.price == 20.0
-    assert first.currency == "USD"
-    assert first.location is None
-    assert first.url == "https://www.ebay.com/itm/123456789012"
-    assert first.image == "https://i.ebayimg.com/images/g/aaa/s-l225.jpg"
+    assert first.title == "Giant Escape 3 Hybrid Bike"
+    assert first.price == 450.0
+    assert first.currency == "CAD"
+    assert first.price_raw == "$450.00"
+    assert first.location == "Used · Toronto, ON"
+    assert first.url == "https://www.ebay.com/itm/345678901234"
+    assert first.image == "https://i.ebayimg.com/images/g/ddd/s-l500.jpg"
 
     second = listings[1]
-    assert second.title == "Trek Domane SL5 Carbon Road Bike"
-    assert second.price == 1250.0
-    assert second.currency == "USD"
-    assert second.price_raw == "US $1,250.00"
-    assert second.location == "from Canada"
-    assert second.url == "https://www.ebay.com/itm/234567890123"
-    assert second.image == "https://i.ebayimg.com/images/g/bbb/s-l225.jpg"
-    assert second.listed_at == "2d left"
+    assert second.title == "Shop on eBay"
+    assert second.price == 20.0
+    assert second.currency == "CAD"
+    assert second.location is None
+    assert second.url == "https://www.ebay.com/itm/123456789012"
+    assert second.image == "https://i.ebayimg.com/images/g/aaa/s-l225.jpg"
 
     third = listings[2]
-    assert third.title == "Cannondale Synapse 105 Road Bike"
-    assert third.price == 1500.0
+    assert third.title == "Trek Domane SL5 Carbon Road Bike"
+    assert third.price == 1250.0
     assert third.currency == "CAD"
-    assert third.location == "Toronto, ON"
-    assert third.url == "https://www.ebay.com/itm/234567890124"
-    assert third.image == "https://i.ebayimg.com/images/g/ccc/s-l225.jpg"
+    assert third.price_raw == "US $1,250.00"
+    assert third.location == "from Canada"
+    assert third.url == "https://www.ebay.com/itm/234567890123"
+    assert third.image == "https://i.ebayimg.com/images/g/bbb/s-l225.jpg"
+    assert third.listed_at == "2d left"
 
     fourth = listings[3]
-    assert fourth.title == "Giant Escape 3 Hybrid Bike"
-    assert fourth.price == 450.0
-    assert fourth.currency == "USD"
-    assert fourth.location == "Used · Toronto, ON"
-    assert fourth.url == "https://www.ebay.com/itm/345678901234"
-    assert fourth.image == "https://i.ebayimg.com/images/g/ddd/s-l500.jpg"
+    assert fourth.title == "Cannondale Synapse 105 Road Bike"
+    assert fourth.price == 1500.0
+    assert fourth.currency == "CAD"
+    assert fourth.price_raw == "C $1,500.00"
+    assert fourth.location == "Toronto, ON"
+    assert fourth.url == "https://www.ebay.ca/itm/234567890124"
+    assert fourth.image == "https://i.ebayimg.com/images/g/ccc/s-l225.jpg"
 
 
 def test_parse_craigslist_fixture(fixture_html):

@@ -7,24 +7,23 @@ notes: >
   Craigslist search pages are regional subdomains: pass --location with the
   region slug (e.g. toronto, sfbay, newyork). The config supports both the
   current card layout (`li.cl-static-search-result`) and the legacy table
-  layout (`li.result-row`). Pagination is URL-based using the `s` offset
-  parameter in steps of 120 results.
+  layout (`li.result-row`). Pagination uses the `s` offset parameter in steps
+  of 120 results; identical result pages are detected and stop the run.
 
-wait:
-  card_timeout_ms: 15000
-  settle_ms: 700
-  poll_ms: 250
+http:
+  impersonate: chrome
+  timeout_s: 30
 
 throttle:
-  min_delay_s: 1.5
-  max_delay_s: 3.0
+  min_delay_s: 2.0
+  max_delay_s: 4.0
   navigation_retries: 2
 
 blockers:
   - selector: 'iframe[src*="captcha"], div#captcha'
-    message: "Craigslist presented a CAPTCHA challenge. Slow down, or run headed (--headed) and solve it manually."
+    message: "Craigslist presented a CAPTCHA challenge. Slow down or change your connection (--proxy)."
   - selector: 'form#login-form, form[action*="login"]'
-    message: "Craigslist presented a login form. Complete the login in a headed window or use a different region."
+    message: "Craigslist presented a login form. Import cookies with `webscraper cookies import craigslist <file>`."
 
 session:
   requires_login: false
@@ -32,8 +31,8 @@ session:
 
 pagination:
   strategy: url
-  max_pages: 10
-  empty_pages_to_stop: 2
+  max_pages: 5
+  empty_pages_to_stop: 1
   url:
     param: s
     start: 0

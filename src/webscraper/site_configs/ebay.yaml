@@ -1,29 +1,32 @@
 site: ebay
 display_name: eBay
-base_url: https://www.ebay.com
-search_url_template: "https://www.ebay.com/sch/i.html?_nkw={query}&_ipg={per_page}"
-default_currency: USD
+base_url: https://www.ebay.ca
+search_url_template: "https://www.ebay.ca/sch/i.html?_nkw={query}&_ipg={per_page}"
+default_currency: CAD
 per_page: 60
 notes: >
-  eBay serves classic search result markup (`li.s-item` / `.s-item__*`) and a
-  newer card layout (`li.s-card` / `.s-card__*`). Both selector families are
-  listed as fallbacks. Pagination is URL-based via the `_pgn` query parameter,
-  which is more reliable than clicking the pagination control. An optional
-  --location is passed as the `_stpos` parameter (postal code style queries).
+  The default marketplace is ebay.ca because www.ebay.com frequently serves a
+  JavaScript-only "Pardon Our Interruption" challenge to non-browser HTTP
+  clients. Request behavior uses curl_cffi Firefox TLS/HTTP2 impersonation and
+  a warm-up visit to the homepage. Prices on ebay.ca without an explicit
+  currency prefix are treated as CAD. An optional --location is passed as the
+  `_stpos` parameter (postal code style queries).
 
-wait:
-  card_timeout_ms: 15000
-  settle_ms: 800
-  poll_ms: 250
+http:
+  impersonate: firefox
+  timeout_s: 30
+  warmup_url: https://www.ebay.ca/
 
 throttle:
-  min_delay_s: 1.5
-  max_delay_s: 3.0
+  min_delay_s: 2.0
+  max_delay_s: 4.0
   navigation_retries: 2
 
 blockers:
+  - selector: 'title:-soup-contains("Pardon Our Interruption")'
+    message: "eBay presented a JavaScript anti-bot challenge. Wait and retry, use a proxy (--proxy), or try the other regional domain."
   - selector: 'iframe[src*="captcha"], #captcha'
-    message: "eBay presented a CAPTCHA challenge. Slow down, or run headed (--headed) and solve it manually."
+    message: "eBay presented a CAPTCHA challenge. Slow down or change your connection (--proxy)."
 
 session:
   requires_login: false
@@ -45,42 +48,45 @@ url_rules:
 extract:
   card:
     selectors:
-      - 'li.s-item'
       - 'li.s-card'
+      - 'li.s-item'
       - 'div.s-item'
     exclude_selectors: []
     no_results_selectors:
-      - 'div.srp-controls__count-heading:has-text("0 results")'
-      - 'h3:has-text("0 results")'
+      - 'div.srp-controls__count-heading:-soup-contains("0 results")'
+      - 'h3:-soup-contains("0 results")'
     fields:
       title:
         selectors:
-          - '.s-item__title'
           - '.s-card__title'
+          - '.s-item__title'
           - 'h3'
+        regex: '(?s)^(.*?)(?:\s+Opens in a new window or tab)?$'
+        group: 1
       price:
         selectors:
-          - '.s-item__price'
           - '.s-card__price'
+          - '.s-item__price'
       location:
         selectors:
+          - '.s-card__subtitle'
           - '.s-item__location'
           - '.s-item__itemLocation'
-          - '.s-card__subtitle'
           - '.s-card__attribute-row'
       url:
         selectors:
-          - 'a.s-item__link::attr(href)'
           - 'a.s-card__link::attr(href)'
+          - 'a.s-item__link::attr(href)'
           - 'a[href*="/itm/"]::attr(href)'
       image:
         selectors:
+          - 'img.s-card__image::attr(src)'
+          - 'img.s-card__image::attr(data-src)'
           - 'img.s-item__image-img::attr(data-src)'
           - 'img.s-item__image-img::attr(src)'
-          - 'img.s-card__image::attr(src)'
           - 'img::attr(data-src)'
           - 'img::attr(src)'
       listed_at:
         selectors:
-          - '.s-item__listingDate'
           - '.s-card__listingDate'
+          - '.s-item__listingDate'

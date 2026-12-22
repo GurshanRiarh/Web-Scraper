@@ -88,7 +88,7 @@ def _fragment_root(soup: Any) -> Optional[Tag]:
 def parse_cards_outer_html(
     outer_htmls: Sequence[str], config: SiteConfig, base_url: str
 ) -> list[Listing]:
-    """Parse card fragments returned by Playwright's ``outerHTML``."""
+    """Parse standalone card HTML fragments into listings."""
     listings: list[Listing] = []
     for html in outer_htmls:
         if not html or not html.strip():

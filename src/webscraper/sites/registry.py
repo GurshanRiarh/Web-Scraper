@@ -75,6 +75,8 @@ def describe_sites() -> list[dict[str, Any]]:
             info["display_name"] = config.display_name
             info["requires_login"] = config.session.requires_login
             info["strategy"] = config.pagination.strategy
+            info["impersonate"] = config.http.impersonate
+            info["base_url"] = config.base_url
             info["config"] = str(
                 Path(__file__).resolve().parent.parent
                 / "site_configs"
@@ -84,6 +86,8 @@ def describe_sites() -> list[dict[str, Any]]:
         except ConfigError as exc:
             info["requires_login"] = None
             info["strategy"] = None
+            info["impersonate"] = None
+            info["base_url"] = None
             info["config"] = None
             info["error"] = str(exc)
         descriptions.append(info)
@@ -95,16 +99,17 @@ def create_scraper(
     *,
     config: Optional[SiteConfig] = None,
     config_path: Optional[str | Path] = None,
-    browser_settings: Optional[Any] = None,
-    browser: Optional[Any] = None,
+    http_settings: Optional[Any] = None,
+    fetcher: Optional[Any] = None,
     logger: Optional[Any] = None,
     session_dir: Optional[str | Path] = None,
     **adapter_kwargs: Any,
 ) -> BaseScraper:
     """Instantiate the adapter for ``site`` with a built-in or custom config.
 
-    Extra keyword arguments (e.g. ``sleeper`` or ``rng``) are forwarded to the
-    adapter constructor, which makes the engine easy to test without a browser.
+    Extra keyword arguments (e.g. ``sleeper``, ``rng`` or ``fetcher``) are
+    forwarded to the adapter constructor, which makes the engine easy to test
+    offline without making real HTTP requests.
     """
     cls = resolve_site_class(site)
     if config is not None and config_path is not None:
@@ -120,8 +125,8 @@ def create_scraper(
         )
     return cls(
         config,
-        browser_settings,
-        browser=browser,
+        http_settings,
+        fetcher=fetcher,
         logger=logger,
         session_dir=session_dir,
         **adapter_kwargs,

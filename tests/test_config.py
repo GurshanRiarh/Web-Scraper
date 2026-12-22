@@ -46,7 +46,10 @@ def test_minimal_config_defaults():
     assert config.display_name == "Example Site"
     assert config.default_currency is None
     assert config.per_page is None
-    assert config.wait.card_timeout_ms == 15000
+    assert config.http.impersonate == "chrome"
+    assert config.http.timeout_s == 30.0
+    assert config.http.warmup_url is None
+    assert config.http.headers == {}
     assert config.pagination.strategy == "none"
     assert config.pagination.max_pages == 1
     assert config.pagination.empty_pages_to_stop == 2
@@ -65,7 +68,12 @@ def test_full_custom_config():
         {
             "default_currency": "cad",
             "per_page": 120,
-            "wait": {"card_timeout_ms": 5000, "settle_ms": 0, "poll_ms": 100},
+            "http": {
+                "impersonate": "firefox",
+                "timeout_s": 12.5,
+                "warmup_url": "https://example.com/",
+                "headers": {"Accept-Language": "en-CA"},
+            },
             "throttle": {"min_delay_s": 0.5, "max_delay_s": 1.5, "navigation_retries": 4},
             "blockers": [
                 {"selector": "iframe.captcha", "message": "Captcha"},
@@ -95,8 +103,10 @@ def test_full_custom_config():
 
     assert config.default_currency == "CAD"
     assert config.per_page == 120
-    assert config.wait.card_timeout_ms == 5000
-    assert config.wait.settle_ms == 0
+    assert config.http.impersonate == "firefox"
+    assert config.http.timeout_s == 12.5
+    assert config.http.warmup_url == "https://example.com/"
+    assert config.http.headers == {"Accept-Language": "en-CA"}
     assert config.throttle.navigation_retries == 4
     assert len(config.blockers) == 2
     assert config.blockers[0].selector == "iframe.captcha"
@@ -118,34 +128,18 @@ def test_full_custom_config():
     assert config.card.no_results_selectors == (".empty",)
 
 
-def test_click_and_scroll_pagination_config():
+def test_next_link_pagination_config():
     data = minimal_config_dict()
     data["pagination"] = {
-        "strategy": "click",
+        "strategy": "next",
         "max_pages": 4,
         "next": {"selectors": ["a.next"], "disabled_class_fragment": "off"},
     }
     config = site_config_from_mapping(data)
+    assert config.pagination.strategy == "next"
     assert config.pagination.next.selectors == ("a.next",)
     assert config.pagination.next.disabled_class_fragment == "off"
-
-    data["pagination"] = {
-        "strategy": "scroll",
-        "scroll": {
-            "max_scrolls": 7,
-            "pause_ms": 500,
-            "scroll_fraction": 0.5,
-            "stale_rounds": 2,
-            "load_more_selectors": ["button.more"],
-        },
-    }
-    config = site_config_from_mapping(data)
-    assert config.pagination.strategy == "scroll"
-    assert config.pagination.scroll.max_scrolls == 7
-    assert config.pagination.scroll.pause_ms == 500
-    assert config.pagination.scroll.scroll_fraction == 0.5
-    assert config.pagination.scroll.stale_rounds == 2
-    assert config.pagination.scroll.load_more_selectors == ("button.more",)
+    assert config.pagination.url is None
 
 
 @pytest.mark.parametrize(
@@ -187,7 +181,7 @@ def test_click_and_scroll_pagination_config():
             "pagination.url is required",
         ),
         (
-            mutated(lambda d: d.update(pagination={"strategy": "click"})),
+            mutated(lambda d: d.update(pagination={"strategy": "next"})),
             "pagination.next.selectors is required",
         ),
         (
@@ -224,12 +218,40 @@ def test_click_and_scroll_pagination_config():
             "at least one selector",
         ),
         (
-            mutated(lambda d: d.update(pagination={"strategy": "scroll", "scroll": {"max_scrolls": 0}})),
-            "max_scrolls",
+            mutated(
+                lambda d: d.update(
+                    pagination={"strategy": "next", "next": {"selectors": ["a.next:has-text('Next')"]}}
+                )
+            ),
+            "Page-level selectors",
+        ),
+        (
+            mutated(lambda d: d["extract"]["card"].update(selectors=["li:has-text('card')"])),
+            "Page-level selectors",
+        ),
+        (
+            mutated(lambda d: d.update(pagination={"strategy": "scroll", "scroll": {"max_scrolls": 2}})),
+            "unknown key",
         ),
         (
             mutated(lambda d: d.update(wait={"card_timeout_ms": 10})),
-            "card_timeout_ms",
+            "unknown key",
+        ),
+        (
+            mutated(lambda d: d.update(http={"impersonate": ""})),
+            "http.impersonate",
+        ),
+        (
+            mutated(lambda d: d.update(http={"timeout_s": 0})),
+            "http.timeout_s must be >= 1.0",
+        ),
+        (
+            mutated(lambda d: d.update(http={"warmup_url": "ftp://example.com"})),
+            "http.warmup_url must start with",
+        ),
+        (
+            mutated(lambda d: d.update(http={"bogus": True})),
+            "http has unknown key",
         ),
     ],
 )
@@ -287,42 +309,54 @@ def test_builtin_configs_available():
 def test_builtin_facebook_config():
     config = load_builtin_config("facebook_marketplace")
     assert config.site == "facebook_marketplace"
-    assert config.session.requires_login is True
+    assert config.session.requires_login is False
     assert config.session.login_url == "https://www.facebook.com/login"
-    assert config.pagination.strategy == "scroll"
-    assert config.pagination.scroll.max_scrolls == 15
-    assert config.pagination.scroll.pause_ms == 1800
+    assert config.http.impersonate == "chrome"
+    assert config.pagination.strategy == "none"
+    assert config.pagination.max_pages == 1
     assert config.default_currency is None
     assert config.blockers
     assert any("marketplace/item" in sel for sel in config.card.selectors)
     assert "url" in config.card.fields
+    location_spec = config.card.fields["location"]
+    assert location_spec.reject_regex is not None
+    assert location_spec.reject_regex.search("C$1,200")
+    assert not location_spec.reject_regex.search("Toronto, ON")
 
 
 def test_builtin_ebay_config():
     config = load_builtin_config("ebay")
     assert config.site == "ebay"
+    assert config.base_url == "https://www.ebay.ca"
+    assert config.http.impersonate == "firefox"
+    assert config.http.warmup_url == "https://www.ebay.ca/"
     assert config.pagination.strategy == "url"
     assert config.pagination.url is not None
     assert config.pagination.url.param == "_pgn"
     assert config.pagination.url.start == 1
     assert config.pagination.url.step == 1
-    assert config.default_currency == "USD"
+    assert config.default_currency == "CAD"
     assert config.per_page == 60
     assert config.session.requires_login is False
+    assert ".s-card__title" in config.card.fields["title"].selectors
     assert ".s-item__title" in config.card.fields["title"].selectors
+    assert any("Pardon Our Interruption" in (b.selector or "") for b in config.blockers)
 
 
 def test_builtin_craigslist_config():
     config = load_builtin_config("craigslist")
     assert config.site == "craigslist"
+    assert config.http.impersonate == "chrome"
     assert config.pagination.strategy == "url"
     assert config.pagination.url is not None
     assert config.pagination.url.param == "s"
     assert config.pagination.url.start == 0
     assert config.pagination.url.step == 120
+    assert config.pagination.empty_pages_to_stop == 1
     assert config.session.requires_login is False
     assert config.search_url_template is not None
     assert "{region}" in config.search_url_template
+    assert "li.cl-static-search-result" in config.card.selectors
     assert "div.title" in config.card.fields["title"].selectors
 
 

@@ -1,7 +1,7 @@
 """Config-driven web scraper with pluggable site adapters."""
 
-from .browser import BrowserManager, BrowserSettings
 from .config import SiteConfig, load_builtin_config, load_site_config
+from .http_client import HttpClient, HttpSettings
 from .models import Listing, ScrapeRequest, ScrapeResult
 from .sites.registry import (
     available_sites,
@@ -9,11 +9,11 @@ from .sites.registry import (
     resolve_site_class,
 )
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 
 __all__ = [
-    "BrowserManager",
-    "BrowserSettings",
+    "HttpClient",
+    "HttpSettings",
     "Listing",
     "ScrapeRequest",
     "ScrapeResult",

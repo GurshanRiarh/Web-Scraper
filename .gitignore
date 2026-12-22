@@ -12,10 +12,20 @@ dist/
 .mypy_cache/
 .ruff_cache/
 
-# Runtime data: session cookies, exports, logs
+# Runtime data: database, session cookies, exports, logs
+data/
 sessions/
 outputs/
 *.log
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Local cookie exports
+cookies.txt
+*.cookies.txt
 
 # OS / editor noise
 .DS_Store

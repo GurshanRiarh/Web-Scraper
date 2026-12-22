@@ -17,7 +17,10 @@ class CraigslistScraper(BaseScraper):
     site_name = "craigslist"
     display_name = "Craigslist"
     aliases = ("cl",)
-    url_id_patterns = (r"/(\d+)\.html",)
+    url_id_patterns = (
+        r"/view/d/(?:[^/]+/)?([A-Za-z0-9]+)",
+        r"/(\d+)\.html",
+    )
 
     def build_search_url(self, query: str, location: Optional[str] = None) -> str:
         if not query or not query.strip():

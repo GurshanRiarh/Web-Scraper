@@ -1,8 +1,8 @@
 """Site configuration models and YAML loader.
 
-A site is described declaratively: selectors, pagination strategy, throttling,
-blockers, URL rules and session requirements.  Python adapters only add
-site-specific URL building and tiny post-processing hooks.
+A site is described declaratively: HTTP impersonation, selectors, pagination
+strategy, throttling, blockers, URL rules and session handling.  Python
+adapters only add site-specific URL building and tiny post-processing hooks.
 """
 
 from __future__ import annotations
@@ -15,10 +15,10 @@ from typing import Any, Mapping, Optional
 import yaml
 
 from .exceptions import ConfigError
-from .selector import FieldSpec, validate_field_selector
+from .selector import FieldSpec, validate_field_selector, validate_html_selector
 
 CONFIG_DIR = Path(__file__).resolve().parent / "site_configs"
-_PAGINATION_STRATEGIES = {"none", "url", "click", "scroll"}
+_PAGINATION_STRATEGIES = {"none", "url", "next"}
 _ALLOWED_CARD_FIELDS = {"title", "price", "location", "url", "image", "listed_at"}
 _TOP_LEVEL_KEYS = {
     "site",
@@ -27,7 +27,7 @@ _TOP_LEVEL_KEYS = {
     "search_url_template",
     "default_currency",
     "per_page",
-    "wait",
+    "http",
     "blockers",
     "pagination",
     "throttle",
@@ -55,10 +55,11 @@ class BlockerConfig:
 
 
 @dataclass(frozen=True)
-class WaitConfig:
-    card_timeout_ms: int = 15000
-    settle_ms: int = 800
-    poll_ms: int = 250
+class HttpConfig:
+    impersonate: str = "chrome"
+    timeout_s: float = 30.0
+    warmup_url: Optional[str] = None
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -75,22 +76,12 @@ class UrlPaginationConfig:
 
 
 @dataclass(frozen=True)
-class ScrollPaginationConfig:
-    max_scrolls: int = 10
-    pause_ms: int = 1500
-    scroll_fraction: float = 0.9
-    stale_rounds: int = 3
-    load_more_selectors: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
 class PaginationConfig:
     strategy: str = "none"
     max_pages: int = 1
     empty_pages_to_stop: int = 2
     url: Optional[UrlPaginationConfig] = None
     next: NextButtonConfig = field(default_factory=NextButtonConfig)
-    scroll: ScrollPaginationConfig = field(default_factory=ScrollPaginationConfig)
 
 
 @dataclass(frozen=True)
@@ -123,7 +114,7 @@ class SiteConfig:
     search_url_template: Optional[str] = None
     default_currency: Optional[str] = None
     per_page: Optional[int] = None
-    wait: WaitConfig = field(default_factory=WaitConfig)
+    http: HttpConfig = field(default_factory=HttpConfig)
     blockers: tuple[BlockerConfig, ...] = ()
     pagination: PaginationConfig = field(default_factory=PaginationConfig)
     throttle: ThrottleConfig = field(default_factory=ThrottleConfig)
@@ -222,13 +213,34 @@ def _string_tuple(value: Any, where: str, *, required: bool = False) -> tuple[st
 # ---------------------------------------------------------------------------
 
 
-def _parse_wait(raw: Any) -> WaitConfig:
-    data = _mapping(raw, "wait")
-    _check_unknown(data, {"card_timeout_ms", "settle_ms", "poll_ms"}, "wait")
-    return WaitConfig(
-        card_timeout_ms=_int_value(data.get("card_timeout_ms", 15000), "wait.card_timeout_ms", minimum=100),
-        settle_ms=_int_value(data.get("settle_ms", 800), "wait.settle_ms", minimum=0),
-        poll_ms=_int_value(data.get("poll_ms", 250), "wait.poll_ms", minimum=10),
+def _parse_http(raw: Any) -> HttpConfig:
+    data = _mapping(raw, "http")
+    _check_unknown(data, {"impersonate", "timeout_s", "warmup_url", "headers"}, "http")
+    impersonate = data.get("impersonate", "chrome")
+    if not isinstance(impersonate, str) or not impersonate.strip():
+        raise ConfigError("http.impersonate must be a non-empty string.")
+    timeout_s = _float_value(
+        data.get("timeout_s", 30.0), "http.timeout_s", minimum=1.0, maximum=300.0
+    )
+    warmup_url = _optional_str(data, "warmup_url", "http")
+    if warmup_url and not warmup_url.startswith(("http://", "https://")):
+        raise ConfigError("http.warmup_url must start with http:// or https://.")
+    raw_headers = data.get("headers")
+    headers: dict[str, str] = {}
+    if raw_headers is not None:
+        if not isinstance(raw_headers, Mapping):
+            raise ConfigError("http.headers must be a mapping of header names to values.")
+        for key, value in raw_headers.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ConfigError("http.headers keys must be non-empty strings.")
+            if not isinstance(value, str):
+                raise ConfigError(f"http.headers.{key} must be a string.")
+            headers[key.strip()] = value
+    return HttpConfig(
+        impersonate=impersonate.strip(),
+        timeout_s=timeout_s,
+        warmup_url=warmup_url,
+        headers=headers,
     )
 
 
@@ -247,6 +259,12 @@ def _parse_card(raw: Any) -> CardConfig:
     no_results = _string_tuple(
         data.get("no_results_selectors"), "extract.card.no_results_selectors"
     )
+    for selector in selectors:
+        validate_html_selector(selector, where="extract.card.selectors")
+    for selector in exclude:
+        validate_html_selector(selector, where="extract.card.exclude_selectors")
+    for selector in no_results:
+        validate_html_selector(selector, where="extract.card.no_results_selectors")
 
     raw_fields = data.get("fields")
     if not isinstance(raw_fields, Mapping) or not raw_fields:
@@ -290,6 +308,8 @@ def _parse_blockers(raw: Any) -> tuple[BlockerConfig, ...]:
         url_contains = _optional_str(data, "url_contains", where)
         if not selector and not url_contains:
             raise ConfigError(f"{where} needs at least one of 'selector' or 'url_contains'.")
+        if selector:
+            validate_html_selector(selector, where=f"{where}.selector")
         blockers.append(
             BlockerConfig(message=message, selector=selector, url_contains=url_contains)
         )
@@ -300,7 +320,7 @@ def _parse_pagination(raw: Any) -> PaginationConfig:
     data = _mapping(raw, "pagination")
     _check_unknown(
         data,
-        {"strategy", "max_pages", "empty_pages_to_stop", "url", "next", "scroll"},
+        {"strategy", "max_pages", "empty_pages_to_stop", "url", "next"},
         "pagination",
     )
     strategy = data.get("strategy", "none")
@@ -328,45 +348,21 @@ def _parse_pagination(raw: Any) -> PaginationConfig:
 
     next_data = _mapping(data.get("next"), "pagination.next")
     _check_unknown(next_data, {"selectors", "disabled_class_fragment"}, "pagination.next")
+    next_selectors = _string_tuple(next_data.get("selectors"), "pagination.next.selectors")
+    for selector in next_selectors:
+        validate_html_selector(selector, where="pagination.next.selectors")
     next_cfg = NextButtonConfig(
-        selectors=_string_tuple(next_data.get("selectors"), "pagination.next.selectors"),
+        selectors=next_selectors,
         disabled_class_fragment=_optional_str(
             next_data, "disabled_class_fragment", "pagination.next"
         )
         or "disabled",
     )
 
-    scroll_data = _mapping(data.get("scroll"), "pagination.scroll")
-    _check_unknown(
-        scroll_data,
-        {"max_scrolls", "pause_ms", "scroll_fraction", "stale_rounds", "load_more_selectors"},
-        "pagination.scroll",
-    )
-    scroll_cfg = ScrollPaginationConfig(
-        max_scrolls=_int_value(
-            scroll_data.get("max_scrolls", 10), "pagination.scroll.max_scrolls", minimum=1
-        ),
-        pause_ms=_int_value(
-            scroll_data.get("pause_ms", 1500), "pagination.scroll.pause_ms", minimum=0
-        ),
-        scroll_fraction=_float_value(
-            scroll_data.get("scroll_fraction", 0.9),
-            "pagination.scroll.scroll_fraction",
-            minimum=0.1,
-            maximum=1.0,
-        ),
-        stale_rounds=_int_value(
-            scroll_data.get("stale_rounds", 3), "pagination.scroll.stale_rounds", minimum=1
-        ),
-        load_more_selectors=_string_tuple(
-            scroll_data.get("load_more_selectors"), "pagination.scroll.load_more_selectors"
-        ),
-    )
-
     if strategy == "url" and url_cfg is None:
         raise ConfigError("pagination.url is required when strategy is 'url'.")
-    if strategy == "click" and not next_cfg.selectors:
-        raise ConfigError("pagination.next.selectors is required when strategy is 'click'.")
+    if strategy == "next" and not next_cfg.selectors:
+        raise ConfigError("pagination.next.selectors is required when strategy is 'next'.")
 
     return PaginationConfig(
         strategy=strategy,
@@ -374,7 +370,6 @@ def _parse_pagination(raw: Any) -> PaginationConfig:
         empty_pages_to_stop=empty_pages_to_stop,
         url=url_cfg,
         next=next_cfg,
-        scroll=scroll_cfg,
     )
 
 
@@ -477,7 +472,7 @@ def site_config_from_mapping(raw: Mapping[str, Any]) -> SiteConfig:
         search_url_template=search_url_template,
         default_currency=default_currency,
         per_page=per_page,
-        wait=_parse_wait(raw.get("wait")),
+        http=_parse_http(raw.get("http")),
         blockers=_parse_blockers(raw.get("blockers")),
         pagination=_parse_pagination(raw.get("pagination")),
         throttle=_parse_throttle(raw.get("throttle")),
