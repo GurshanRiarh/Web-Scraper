@@ -1,0 +1,86 @@
+site: ebay
+display_name: eBay
+base_url: https://www.ebay.com
+search_url_template: "https://www.ebay.com/sch/i.html?_nkw={query}&_ipg={per_page}"
+default_currency: USD
+per_page: 60
+notes: >
+  eBay serves classic search result markup (`li.s-item` / `.s-item__*`) and a
+  newer card layout (`li.s-card` / `.s-card__*`). Both selector families are
+  listed as fallbacks. Pagination is URL-based via the `_pgn` query parameter,
+  which is more reliable than clicking the pagination control. An optional
+  --location is passed as the `_stpos` parameter (postal code style queries).
+
+wait:
+  card_timeout_ms: 15000
+  settle_ms: 800
+  poll_ms: 250
+
+throttle:
+  min_delay_s: 1.5
+  max_delay_s: 3.0
+  navigation_retries: 2
+
+blockers:
+  - selector: 'iframe[src*="captcha"], #captcha'
+    message: "eBay presented a CAPTCHA challenge. Slow down, or run headed (--headed) and solve it manually."
+
+session:
+  requires_login: false
+  state_file: sessions/{site}.json
+
+pagination:
+  strategy: url
+  max_pages: 5
+  empty_pages_to_stop: 2
+  url:
+    param: _pgn
+    start: 1
+    step: 1
+
+url_rules:
+  strip_query: true
+  strip_fragment: true
+
+extract:
+  card:
+    selectors:
+      - 'li.s-item'
+      - 'li.s-card'
+      - 'div.s-item'
+    exclude_selectors: []
+    no_results_selectors:
+      - 'div.srp-controls__count-heading:has-text("0 results")'
+      - 'h3:has-text("0 results")'
+    fields:
+      title:
+        selectors:
+          - '.s-item__title'
+          - '.s-card__title'
+          - 'h3'
+      price:
+        selectors:
+          - '.s-item__price'
+          - '.s-card__price'
+      location:
+        selectors:
+          - '.s-item__location'
+          - '.s-item__itemLocation'
+          - '.s-card__subtitle'
+          - '.s-card__attribute-row'
+      url:
+        selectors:
+          - 'a.s-item__link::attr(href)'
+          - 'a.s-card__link::attr(href)'
+          - 'a[href*="/itm/"]::attr(href)'
+      image:
+        selectors:
+          - 'img.s-item__image-img::attr(data-src)'
+          - 'img.s-item__image-img::attr(src)'
+          - 'img.s-card__image::attr(src)'
+          - 'img::attr(data-src)'
+          - 'img::attr(src)'
+      listed_at:
+        selectors:
+          - '.s-item__listingDate'
+          - '.s-card__listingDate'

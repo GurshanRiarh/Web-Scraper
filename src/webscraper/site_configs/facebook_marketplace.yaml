@@ -1,0 +1,94 @@
+site: facebook_marketplace
+display_name: Facebook Marketplace
+base_url: https://www.facebook.com
+search_url_template: "https://www.facebook.com/marketplace/{region}/search?query={query}"
+default_currency: null
+notes: >
+  Facebook Marketplace requires a logged-in session and renders results with
+  generated, frequently changing class names. Card selectors therefore target
+  stable item links, and field selectors prefer semantic hooks and text
+  patterns. Facebook also lazy-loads results, so pagination uses scrolling.
+  When extraction breaks, save a page's HTML and run `webscraper parse` against
+  it to iterate on the selector chains below. `search_url_template` expects
+  {region} to be the Marketplace location slug (e.g. toronto, nyc).
+
+wait:
+  card_timeout_ms: 20000
+  settle_ms: 1200
+  poll_ms: 250
+
+throttle:
+  min_delay_s: 2.0
+  max_delay_s: 4.0
+  navigation_retries: 2
+
+blockers:
+  - url_contains: "/login"
+    message: "Facebook redirected to a login page. Run `webscraper login facebook` first."
+  - selector: 'iframe[src*="captcha"], div#captcha, div[class*="captcha"]'
+    message: "Facebook presented a CAPTCHA challenge. Slow down, or run headed (--headed) and solve it manually."
+  - selector: 'div[role="dialog"] input[name="email"]'
+    message: "A Facebook login dialog is blocking the page. Run `webscraper login facebook` first."
+
+session:
+  requires_login: true
+  login_url: https://www.facebook.com/login
+  state_file: sessions/{site}.json
+
+pagination:
+  strategy: scroll
+  max_pages: 1
+  scroll:
+    max_scrolls: 15
+    pause_ms: 1800
+    scroll_fraction: 0.85
+    stale_rounds: 3
+    load_more_selectors:
+      - 'div[role="button"]:has-text("See more")'
+
+url_rules:
+  strip_query: true
+  strip_fragment: true
+
+extract:
+  card:
+    selectors:
+      - 'a[href*="/marketplace/item/"]'
+    exclude_selectors:
+      - 'div[aria-label="Sponsored"]'
+    no_results_selectors:
+      - 'span:has-text("No listings found")'
+    fields:
+      title:
+        selectors:
+          - 'span[dir="auto"]:not(:-soup-contains("$")):not(:-soup-contains("€")):not(:-soup-contains("£"))'
+          - 'span[style*="line-clamp"]'
+          - 'span:-soup-contains("$") + span'
+      price:
+        selectors:
+          - 'span:-soup-contains("$")'
+          - 'span:-soup-contains("€")'
+          - 'span:-soup-contains("£")'
+          - 'span:-soup-contains("Free")'
+          - 'span:-soup-contains("Gratis")'
+        filter_regex: '(?:[$€£₹¥]|C\$|CA\$|A\$|Free|free|Gratis)'
+      location:
+        selectors:
+          - 'span:not([dir="auto"]):-soup-contains(",")'
+          - 'span:-soup-contains(", ON")'
+          - 'span:-soup-contains(", CA")'
+          - 'span:-soup-contains(", NY")'
+        reject_regex: '(?:[$€£₹¥]|^Free$|^Gratis$)'
+      url:
+        selectors:
+          - '@self::attr(href)'
+          - 'a[href*="/marketplace/item/"]::attr(href)'
+      image:
+        selectors:
+          - 'img::attr(src)'
+          - 'img::attr(data-src)'
+      listed_at:
+        selectors:
+          - 'span:-soup-contains(" ago")'
+          - 'span:-soup-contains("Yesterday")'
+          - 'span:-soup-contains("yesterday")'

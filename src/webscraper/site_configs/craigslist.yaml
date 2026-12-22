@@ -1,0 +1,86 @@
+site: craigslist
+display_name: Craigslist
+base_url: https://www.craigslist.org
+search_url_template: "https://{region}.craigslist.org/search/sss?query={query}"
+default_currency: null
+notes: >
+  Craigslist search pages are regional subdomains: pass --location with the
+  region slug (e.g. toronto, sfbay, newyork). The config supports both the
+  current card layout (`li.cl-static-search-result`) and the legacy table
+  layout (`li.result-row`). Pagination is URL-based using the `s` offset
+  parameter in steps of 120 results.
+
+wait:
+  card_timeout_ms: 15000
+  settle_ms: 700
+  poll_ms: 250
+
+throttle:
+  min_delay_s: 1.5
+  max_delay_s: 3.0
+  navigation_retries: 2
+
+blockers:
+  - selector: 'iframe[src*="captcha"], div#captcha'
+    message: "Craigslist presented a CAPTCHA challenge. Slow down, or run headed (--headed) and solve it manually."
+  - selector: 'form#login-form, form[action*="login"]'
+    message: "Craigslist presented a login form. Complete the login in a headed window or use a different region."
+
+session:
+  requires_login: false
+  state_file: sessions/{site}.json
+
+pagination:
+  strategy: url
+  max_pages: 10
+  empty_pages_to_stop: 2
+  url:
+    param: s
+    start: 0
+    step: 120
+
+url_rules:
+  strip_query: true
+  strip_fragment: true
+
+extract:
+  card:
+    selectors:
+      - 'li.cl-static-search-result'
+      - 'div.cl-search-result'
+      - 'li.result-row'
+      - 'div.result-node'
+    exclude_selectors: []
+    no_results_selectors: []
+    fields:
+      title:
+        selectors:
+          - 'div.title'
+          - 'a.cl-app-anchor .title'
+          - 'a.result-title'
+          - 'a.posting-title span.label'
+          - 'a'
+      price:
+        selectors:
+          - 'div.price'
+          - 'span.result-price'
+          - 'span.priceinfo'
+      location:
+        selectors:
+          - 'div.location'
+          - 'span.result-hood'
+          - 'span.supertitle'
+      url:
+        selectors:
+          - 'a::attr(href)'
+          - 'a.result-title::attr(href)'
+          - 'a.posting-title::attr(href)'
+      image:
+        selectors:
+          - 'img::attr(src)'
+          - 'img::attr(data-src)'
+      listed_at:
+        selectors:
+          - 'time::attr(datetime)'
+          - 'time.result-date::attr(datetime)'
+          - 'time'

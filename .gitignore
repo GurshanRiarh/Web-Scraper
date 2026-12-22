@@ -1,0 +1,23 @@
+# Virtual environments
+.venv/
+venv/
+
+# Python caches / build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime data: session cookies, exports, logs
+sessions/
+outputs/
+*.log
+
+# OS / editor noise
+.DS_Store
+.idea/
+.vscode/
