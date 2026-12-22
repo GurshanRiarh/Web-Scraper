@@ -2,9 +2,9 @@
 
 A config-driven, CSS-selector-based HTTP scraper for marketplace and classifieds
 sites. It ships with adapters for **Facebook Marketplace**, **eBay**, and
-**Craigslist**, persists results incrementally to SQLite, and includes
-interactive, saved-query, watch mode, cookie import, offline parsing, and a
-small local dashboard.
+**Craigslist**, persists results incrementally to SQLite, and includes an
+interactive CLI, saved queries, watch mode, cookie import, offline parsing, and
+a local interactive web UI.
 
 Version 2 uses **`curl_cffi`** for browser-like TLS/HTTP2 impersonation and
 **BeautifulSoup/SoupSieve** for extraction. It does **not** use Playwright,
@@ -59,9 +59,12 @@ Live-site notes:
   displayed, and saved immediately.
 - **Watch mode:** re-run saved active queries on an interval while the database
   keeps updating.
-- **Local dashboard:** read-only auto-refreshing HTML page and JSON API served
-  by the Python standard library.
-- **Compatible exports:** JSON, JSONL, and CSV for live scrapes or DB queries.
+- **Local interactive web UI:** browser-based search and scrape forms, listing
+  browsing with filters, exports, saved-query management, run history, and
+  cookie import/clear. Served entirely by the Python standard library with no
+  frontend build step, CDN, or external assets.
+- **Compatible exports:** JSON, JSONL, and CSV for live scrapes, DB queries, or
+  the web UI listings view.
 - **Offline tooling:** `parse` extracts listings from saved HTML and
   `validate-config` checks a YAML config without network access.
 
@@ -194,22 +197,80 @@ webscraper runs --limit 10
 webscraper queries list --json
 ```
 
-### 7. Open the dashboard
+### 7. Open the interactive web UI
 
 ```bash
-webscraper dashboard                   # http://127.0.0.1:8765/
-webscraper dashboard --host 127.0.0.1 --port 8080 --db data/webscraper.db
+webscraper ui                          # http://127.0.0.1:8765/
+webscraper ui --open                   # also open it in your default browser
+webscraper ui --host 127.0.0.1 --port 8080 --db data/webscraper.db
+webscraper ui --session-dir sessions   # where cookie sessions are read/written
 ```
 
-The dashboard is read-only, auto-refreshes every 5 seconds, and opens a fresh
-SQLite snapshot per request, so it updates while `watch` is running. It includes
-listing filters and `GET /api/listings` returning JSON (`stats`, `queries`,
-`listings`).
+`dashboard` is kept as an alias for `ui`:
+
+```bash
+webscraper dashboard --port 8080
+```
+
+The UI reads fresh SQLite snapshots, auto-refreshes every 5 seconds (toggleable),
+and updates while `watch` is writing listings. It has six sections:
+
+- **Overview** – database/query/run counts, the last run, and recent listings/runs.
+- **New search** – scrape immediately or save a query without running it, with
+  site/location hints, item/page limits, and optional impersonation/proxy/session
+  settings. Facebook Marketplace and Craigslist still require a location or
+  direct URL.
+- **Listings** – filter by site, saved query, text, and price range; paginate;
+  open listing URLs; and download the matching rows as CSV, JSON, or JSONL.
+- **Saved queries** – run one query, enable/disable it, delete it, or run all
+  active queries. Per-query failures are reported without stopping the rest.
+- **Runs** – full run history with status, counts, pages, timestamps, warnings,
+  and errors.
+- **Sessions** – see whether each site has a saved cookie file and inspect cookie
+  metadata (names/domains/paths/expiry only — values are never returned), import
+  cookies by pasting or loading a local file, and clear a saved session.
+
+The UI has **no authentication** and binds to `127.0.0.1` by default. Keep it on
+localhost or put it behind your own authenticated reverse proxy before exposing
+it. Starting a scrape or running active queries blocks that request until the
+scrape finishes; auto-refresh pauses while an action is in progress.
+
+### Web UI JSON API
+
+The UI is a small static page backed by these same-origin JSON endpoints:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/overview` | Stats, active queries, recent runs/listings, site metadata, last run |
+| `GET` | `/api/listings` | Paginated listings; query params `site`, `query_id`, `search`, `min_price`, `max_price`, `limit` (1–500, default 25), `offset` |
+| `GET` | `/api/listings/export` | Download matching listings with the same filters plus `format=csv\|json\|jsonl` (default `json`) |
+| `GET` | `/api/runs` | Run history; query params `query_id`, `limit` (1–200, default 50) |
+| `GET` | `/api/queries` | Saved queries with listing counts and last status |
+| `GET` | `/api/sites` | Supported site metadata |
+| `GET` | `/api/sessions` | Per-site session status and cookie metadata only (no cookie values) |
+| `POST` | `/api/scrape` | Validate/save a query and scrape it immediately |
+| `POST` | `/api/queries` | Save or update a query without scraping |
+| `POST` | `/api/queries/{id}/run` | Run one saved query |
+| `POST` | `/api/queries/{id}/enable` | Enable a saved query |
+| `POST` | `/api/queries/{id}/disable` | Pause a saved query |
+| `POST` | `/api/queries/run-active` | Run every active saved query |
+| `POST` | `/api/cookies/import` | Import cookies for a site from `text` (plus optional `domain`) |
+| `POST` | `/api/cookies/clear` | Delete a site's saved session file |
+| `DELETE` | `/api/queries/{id}` | Delete a saved query (stored listings are kept) |
+
+All mutating requests (`POST`/`DELETE`) must include
+`X-Requested-With: webscraper-ui`; POST bodies must use
+`Content-Type: application/json`, be a JSON object, and stay under 4 MiB.
+Errors are JSON (`{"error": "..."}`). Responses set `Cache-Control: no-store`,
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer`, a restrictive same-origin CSP, and a
+`Permissions-Policy` disabling camera/microphone/geolocation. CSV/JSON exports
+include database fields and `extra`; CSV `extra` is JSON-encoded.
 
 ## CLI Reference
 
 ```text
-webscraper [--version] {scrape,interactive,watch,queries,items,runs,cookies,dashboard,sites,parse,validate-config} ...
+webscraper [--version] {scrape,interactive,watch,queries,items,runs,cookies,ui,dashboard,sites,parse,validate-config} ...
 ```
 
 ### `webscraper scrape SITE`
@@ -275,10 +336,12 @@ found/new/updated counts, timestamps, warnings, and errors.
 - `cookies show SITE [--config PATH] [--session-dir DIR]`
 - `cookies clear SITE [--config PATH] [--session-dir DIR]`
 
-### `webscraper dashboard`
+### `webscraper ui` (alias: `dashboard`)
 
-`--host` (default `127.0.0.1`), `--port` (default `8765`), `--db`,
-`-v/--verbose`, `--quiet`.
+Starts the interactive local web UI and API. Flags: `--host` (default
+`127.0.0.1`), `--port` (default `8765`), `--db`, `--session-dir`, `--open`
+(open the URL in the default browser), `-v/--verbose`, `--quiet`. `dashboard`
+is a backward-compatible alias for `ui`.
 
 ### `webscraper sites [--json]`
 
@@ -301,7 +364,7 @@ requirements, HTTP settings, session rules, etc.) and prints a JSON summary.
 
 The default database is `data/webscraper.db` (override with `--db` or the
 `WEBSCRAPER_DB` environment variable). It is normal SQLite, opened in WAL mode
-with foreign keys enabled so the dashboard or external tools can read while a
+with foreign keys enabled so the web UI or external tools can read while a
 scrape is writing.
 
 | Table | Purpose |
@@ -384,8 +447,9 @@ src/webscraper/
   config.py         frozen dataclasses + YAML loader/validator
   http_client.py    curl_cffi session, impersonation, warm-up, retries, cookies
   cookies.py        cookie file formats and session persistence
-  db.py             SQLite schema and incremental persistence
-  dashboard.py      stdlib read-only HTTP dashboard and JSON API
+  db.py             SQLite schema, incremental persistence, export fields
+  webui.py          stdlib interactive web UI, JSON API, embedded HTML/CSS/JS
+  dashboard.py      backward-compatible aliases for the web UI
   base.py           generic HTTP scraping engine and pagination
   selector.py       CSS/SoupSieve extraction and validation
   normalize.py      text cleanup, price/currency parsing, URL normalization
@@ -670,8 +734,10 @@ uv run pytest -q
 Tests are fully offline: HTTP requests are replaced by fake fetcher/session
 doubles (`tests/fakes.py`), and site pages are local HTML fixtures. The suite
 covers normalization, selector dialect, config validation, parsing, exporters,
-HTTP transport/cookies, SQLite persistence, dashboard/API, scraping engine
-behavior, and CLI commands.
+HTTP transport/cookies, SQLite persistence, web UI/API security and actions,
+scraping engine behavior, and CLI commands. When `node` is available, the suite
+also verifies the embedded frontend JavaScript syntax with `node --check`; it
+does not launch a browser.
 
 ## Project Limits and Responsible Use
 
@@ -689,5 +755,10 @@ behavior, and CLI commands.
   layouts.
 - Session files (`sessions/*.json`) and imported cookie files contain
   authentication secrets. They are git-ignored; never commit or share them.
+  The web UI's cookie import writes the site's session file on the machine
+  running the server, and `/api/sessions` only returns cookie metadata.
+- The web UI/API has no user accounts or authentication and can start scrapes
+  and delete saved queries. It binds to `127.0.0.1` by default; do not expose
+  it to untrusted networks without adding authentication and TLS in front of it.
 - Scraped prices/currencies are best-effort heuristics; validate before using
   them for financial decisions.

@@ -9,7 +9,7 @@ from .sites.registry import (
     resolve_site_class,
 )
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 __all__ = [
     "HttpClient",

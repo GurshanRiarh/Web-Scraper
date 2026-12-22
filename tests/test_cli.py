@@ -1059,3 +1059,93 @@ def test_cookies_help_without_subcommand(capsys):
     assert "import" in out
     assert "show" in out
     assert "clear" in out
+
+
+# ---------------------------------------------------------------------------
+# interactive web UI command
+# ---------------------------------------------------------------------------
+
+
+def test_ui_command_options_and_open(monkeypatch, tmp_path, capsys):
+    calls = {}
+    opened = []
+
+    def fake_serve_ui(db_path, *, host, port, session_dir, logger):
+        calls.update(
+            db_path=db_path,
+            host=host,
+            port=port,
+            session_dir=session_dir,
+            logger=logger,
+        )
+
+    monkeypatch.setattr(cli, "serve_ui", fake_serve_ui)
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+    db_path = tmp_path / "ui.db"
+    sessions = tmp_path / "sessions"
+
+    rc = cli.main(
+        [
+            "ui",
+            "--db",
+            str(db_path),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "9999",
+            "--session-dir",
+            str(sessions),
+            "--open",
+            "--quiet",
+        ]
+    )
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert f"Web UI: http://127.0.0.1:9999/ (database: {db_path})" in out
+    assert calls["db_path"] == db_path
+    assert calls["host"] == "127.0.0.1"
+    assert calls["port"] == 9999
+    assert calls["session_dir"] == str(sessions)
+    assert calls["logger"].name
+    assert opened == ["http://127.0.0.1:9999/"]
+
+
+def test_ui_command_defaults_and_dashboard_alias(monkeypatch, tmp_path, capsys):
+    calls = []
+    opened = []
+
+    def fake_serve_ui(db_path, *, host, port, session_dir, logger):
+        calls.append((db_path, host, port, session_dir))
+
+    monkeypatch.setattr(cli, "serve_ui", fake_serve_ui)
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+    db_path = tmp_path / "alias.db"
+
+    rc = cli.main(["dashboard", "--db", str(db_path), "--quiet"])
+
+    assert rc == 0
+    assert calls == [(db_path, "127.0.0.1", 8765, None)]
+    assert opened == []
+    out = capsys.readouterr().out
+    assert f"Web UI: http://127.0.0.1:8765/ (database: {db_path})" in out
+    help_text = cli.build_parser().format_help()
+    assert " ui " in help_text and "dashboard" in help_text
+
+
+def test_ui_command_tolerates_browser_open_failure(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "serve_ui", lambda *args, **kwargs: None)
+
+    def fail_open(url):
+        raise RuntimeError("no desktop")
+
+    monkeypatch.setattr(cli.webbrowser, "open", fail_open)
+    rc = cli.main(["ui", "--db", str(tmp_path / "x.db"), "--open", "--quiet"])
+    assert rc == 0
+    assert "Web UI: http://127.0.0.1:8765/" in capsys.readouterr().out
+
+
+def test_cli_export_fields_match_db():
+    from webscraper.db import DB_EXPORT_FIELDS
+
+    assert cli.DB_EXPORT_FIELDS == DB_EXPORT_FIELDS

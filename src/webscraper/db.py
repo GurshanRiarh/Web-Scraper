@@ -1,7 +1,7 @@
 """SQLite persistence for queries, listings, runs and price history.
 
 The database is a normal SQLite file (default ``data/webscraper.db``) opened in
-WAL mode so external tools and the local dashboard can read while a scrape is
+WAL mode so external tools and the local web UI can read while a scrape is
 writing.  Each listing is committed as soon as it is parsed, so data becomes
 visible incrementally during long or looping runs.
 """
@@ -21,6 +21,25 @@ from .models import Listing, utc_now_iso
 
 DEFAULT_DB_ENV = "WEBSCRAPER_DB"
 DEFAULT_DB_PATH = Path("data") / "webscraper.db"
+
+DB_EXPORT_FIELDS: tuple[str, ...] = (
+    "id",
+    "site",
+    "title",
+    "url",
+    "price",
+    "currency",
+    "price_raw",
+    "location",
+    "image",
+    "listed_at",
+    "listing_id",
+    "scraped_at",
+    "first_seen_at",
+    "last_seen_at",
+    "domain",
+    "extra",
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS queries (
@@ -505,6 +524,8 @@ class Database:
         site: Optional[str] = None,
         query_id: Optional[int] = None,
         search: Optional[str] = None,
+        min_price: Optional[float] = None,
+        max_price: Optional[float] = None,
     ) -> int:
         clauses: list[str] = []
         params: list[Any] = []
@@ -523,6 +544,12 @@ class Database:
                 "OR IFNULL(l.price_raw, '') LIKE ? ESCAPE '\\')"
             )
             params.extend([pattern, pattern, pattern])
+        if min_price is not None:
+            clauses.append("l.price IS NOT NULL AND l.price >= ?")
+            params.append(float(min_price))
+        if max_price is not None:
+            clauses.append("l.price IS NOT NULL AND l.price <= ?")
+            params.append(float(max_price))
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         row = self.conn.execute(f"SELECT COUNT(*) AS n FROM listings l {where}", params).fetchone()
         return int(row["n"]) if row is not None else 0

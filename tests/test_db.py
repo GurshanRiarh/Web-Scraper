@@ -323,6 +323,12 @@ def test_list_listings_filters_search_prices_and_pagination():
         assert [row["title"] for row in db.list_listings(max_price=100)] == ["No URL Bike"]
         assert [row["title"] for row in db.list_listings(min_price=500)] == ["Trek 100% Road Bike"]
         assert db.count_listings(search="bike") == 4
+        assert db.count_listings(min_price=100, max_price=1000) == 2
+        assert db.count_listings(max_price=100) == 1
+        assert db.count_listings(min_price=500) == 1
+        assert db.count_listings(site="ebay", min_price=100, max_price=1000) == 2
+        assert db.count_listings(site="craigslist", min_price=1) == 0
+        assert db.count_listings(search="Ottawa", min_price=150, max_price=250) == 1
 
         # Ordered newest last_seen first; limit/offset applied.
         assert [row["title"] for row in db.list_listings()] == [

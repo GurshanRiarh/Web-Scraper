@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "webscraper"
-version = "2.0.0"
-description = "Config-driven HTTP scraper for Facebook Marketplace, eBay and Craigslist with SQLite persistence, watch mode and a local dashboard."
+version = "2.1.0"
+description = "Config-driven HTTP scraper for Facebook Marketplace, eBay and Craigslist with SQLite persistence, watch mode and a local interactive web UI."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

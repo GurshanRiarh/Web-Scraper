@@ -8,6 +8,7 @@ import json
 import sqlite3
 import sys
 import time
+import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
@@ -15,8 +16,7 @@ from typing import Any, Iterable, Optional, Sequence
 from . import __version__
 from .config import load_builtin_config, load_site_config
 from .cookies import load_cookie_file, load_session_file, save_session_file
-from .dashboard import DEFAULT_HOST, DEFAULT_PORT, serve_dashboard
-from .db import Database, default_db_path
+from .db import DB_EXPORT_FIELDS, Database, default_db_path
 from .exceptions import ScraperError, ValidationError
 from .exporters import FORMATS, export_result, write_listings
 from .http_client import HttpSettings
@@ -30,27 +30,9 @@ from .sites.registry import (
     create_scraper,
     describe_sites,
 )
+from .webui import DEFAULT_HOST, DEFAULT_PORT, serve_ui
 
 _sleep = time.sleep
-
-DB_EXPORT_FIELDS: tuple[str, ...] = (
-    "id",
-    "site",
-    "title",
-    "url",
-    "price",
-    "currency",
-    "price_raw",
-    "location",
-    "image",
-    "listed_at",
-    "listing_id",
-    "scraped_at",
-    "first_seen_at",
-    "last_seen_at",
-    "domain",
-    "extra",
-)
 
 
 # ---------------------------------------------------------------------------
@@ -358,16 +340,43 @@ def _build_cookies_parser(subparsers: Any) -> None:
     clear.set_defaults(func=cmd_cookies)
 
 
-def _build_dashboard_parser(subparsers: Any) -> None:
+def _build_ui_parser(subparsers: Any) -> None:
     parser = subparsers.add_parser(
-        "dashboard",
-        help="Serve a local auto-refreshing read-only dashboard for the SQLite database.",
+        "ui",
+        aliases=["dashboard"],
+        help="Serve the local interactive web UI for scraping and browsing listings.",
+        description=(
+            "Start the local web UI bound to 127.0.0.1 by default. It can run "
+            "scrapes, manage saved queries, browse/export listings, inspect runs "
+            "and import or clear cookies. It has no authentication; keep it on "
+            "localhost unless you understand the risk of exposing it."
+        ),
     )
-    parser.add_argument("--host", default=DEFAULT_HOST, help=f"Bind host (default: {DEFAULT_HOST}).")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Port (default: {DEFAULT_PORT}).")
+    parser.add_argument(
+        "--host",
+        default=DEFAULT_HOST,
+        help=f"Bind host (default: {DEFAULT_HOST}).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help=f"Port (default: {DEFAULT_PORT}).",
+    )
     _add_db_flag(parser)
+    parser.add_argument(
+        "--session-dir",
+        default=None,
+        help="Directory for session/cookie files (overrides the config's state_file path).",
+    )
+    parser.add_argument(
+        "--open",
+        action="store_true",
+        dest="open_browser",
+        help="Open the web UI in the default browser after starting the server.",
+    )
     _add_logging_flags(parser)
-    parser.set_defaults(func=cmd_dashboard)
+    parser.set_defaults(func=cmd_ui)
 
 
 def _build_sites_parser(subparsers: Any) -> None:
@@ -418,7 +427,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="webscraper",
         description=(
             "Config-driven HTTP marketplace scraper with SQLite persistence, "
-            "saved queries, watch mode and a local auto-refreshing dashboard."
+            "saved queries, watch mode and a local interactive web UI."
         ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -430,7 +439,7 @@ def build_parser() -> argparse.ArgumentParser:
     _build_items_parser(subparsers)
     _build_runs_parser(subparsers)
     _build_cookies_parser(subparsers)
-    _build_dashboard_parser(subparsers)
+    _build_ui_parser(subparsers)
     _build_sites_parser(subparsers)
     _build_parse_parser(subparsers)
     _build_validate_parser(subparsers)
@@ -750,7 +759,7 @@ def _print_interactive_results(outcome: QueryRun, show: int) -> None:
     if len(result.listings) > limit:
         print(
             f"... and {len(result.listings) - limit} more stored in the database "
-            "(see `webscraper items` or the dashboard)."
+            "(see `webscraper items` or the web UI)."
         )
 
 
@@ -1210,15 +1219,33 @@ def cmd_cookies(args: argparse.Namespace) -> int:
     raise ValidationError(f"Unknown cookies subcommand: {action!r}.")
 
 
-def cmd_dashboard(args: argparse.Namespace) -> int:
+def cmd_ui(args: argparse.Namespace) -> int:
     logger = setup_logging(verbose=args.verbose, quiet=args.quiet)
     db_path = Path(args.db).expanduser() if args.db else default_db_path()
-    print(
-        f"Dashboard: http://{args.host}:{args.port}/ (database: {db_path})",
-        flush=True,
+    session_dir = getattr(args, "session_dir", None)
+    url = f"http://{args.host}:{args.port}/"
+    print(f"Web UI: {url} (database: {db_path})", flush=True)
+    if getattr(args, "open_browser", False):
+        try:
+            webbrowser.open(url)
+        except Exception as exc:  # pragma: no cover - depends on desktop environment
+            logger.warning("Could not open browser for %s: %s", url, exc)
+    serve_ui(
+        db_path,
+        host=args.host,
+        port=args.port,
+        session_dir=session_dir,
+        logger=logger,
     )
-    serve_dashboard(db_path, host=args.host, port=args.port, logger=logger)
     return 0
+
+
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    if not hasattr(args, "open_browser"):
+        args.open_browser = False
+    if not hasattr(args, "session_dir"):
+        args.session_dir = None
+    return cmd_ui(args)
 
 
 def cmd_sites(args: argparse.Namespace) -> int:
