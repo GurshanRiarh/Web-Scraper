@@ -466,7 +466,7 @@ src/webscraper/
     facebook_marketplace.yaml
     ebay.yaml
     craigslist.yaml
-tests/              offline unit/integration tests + HTML fixtures
+tests/              offline tests + HTML fixtures; test_live.py is opt-in
 ```
 
 Scrape flow:
@@ -738,6 +738,33 @@ HTTP transport/cookies, SQLite persistence, web UI/API security and actions,
 scraping engine behavior, and CLI commands. When `node` is available, the suite
 also verifies the embedded frontend JavaScript syntax with `node --check`; it
 does not launch a browser.
+
+### Live-site smoke tests
+
+Live tests are opt-in and skipped by the default offline run. They make one
+small real search request per site (`max_items=3`, `max_pages=1`), use a
+temporary database and session directory, and do not save cookies:
+
+```bash
+RUN_LIVE_TESTS=1 .venv/bin/python -m pytest -m live -q
+```
+
+Run a subset with a comma-separated list of site names or aliases:
+
+```bash
+RUN_LIVE_TESTS=1 LIVE_SITES=ebay,craigslist .venv/bin/python -m pytest -m live -q
+```
+
+Defaults are query `road bike`, Facebook location `toronto`, Craigslist
+location `sfbay`, and no eBay location. Override them with
+`LIVE_<SITE>_QUERY` and `LIVE_<SITE>_LOCATION` variables, for example
+`LIVE_FACEBOOK_QUERY="vintage bicycle"` or `LIVE_EBAY_LOCATION="M5V 2T6"`.
+Live tests assert at least one valid listing, URL/title sanity, SQLite
+persistence, and a successful run record. Access blocks and network failures
+are reported as skipped because they depend on the site/IP; parser, config,
+or database regressions fail the test. These tests hit third-party sites and
+may fail when live markup changes or rate limits apply, so they are not part of
+the default offline test run.
 
 ## Project Limits and Responsible Use
 

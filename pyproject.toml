@@ -33,3 +33,6 @@ webscraper = ["site_configs/*.yaml"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "live: opt-in live-site smoke tests (set RUN_LIVE_TESTS=1 to enable)",
+]

@@ -259,7 +259,8 @@ def test_craigslist_postprocess_sets_listing_id():
         assert processed.listing_id == "7712345681"
 
 
-def test_session_state_paths_and_override(tmp_path: Path):
+def test_session_state_paths_and_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
     adapter = create_scraper("facebook")
     assert adapter.state_file_path() == Path("sessions/facebook_marketplace.json")
     assert adapter._session_state_path() is None
